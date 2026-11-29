@@ -1,6 +1,13 @@
-# MaiBot SnowLuma Reverse Adapter
+<h1 align="center">MaiBot SnowLuma Reverse Adapter</h1>
 
-让 **SnowLuma 主动连入 MaiBot** 的 QQ 适配器插件。
+<p align="center">
+  <img src="https://widget.pyre-z.me/counter/badge/snowluma-reverse-adapter?label=views&style=flat-square" alt="views">
+  <img src="https://widget.pyre-z.me/badge/version-4.8.0-ff69b4?style=flat-square" alt="version">
+  <img src="https://widget.pyre-z.me/badge/license-GPL--3.0-007ec6?style=flat-square" alt="license">
+  <img src="https://widget.pyre-z.me/badge/OneBot-v11-00A3E0?style=flat-square" alt="OneBot v11">
+</p>
+
+<p align="center">让 <b>SnowLuma 主动连入 MaiBot</b> 的 QQ 适配器插件。</p>
 
 上游 `MaiBot-SnowLuma-Adapter` 只能以 OneBot v11 **正向 WebSocket 客户端**身份连接对端
 （适配器拨号 → SnowLuma 监听）。本项目把方向反过来：**适配器监听端口，SnowLuma 以
@@ -16,9 +23,16 @@ OneBot v11 反向 WebSocket 客户端身份连入**，适合 MaiBot 在容器/�
 | TLS | 不支持（URL 硬编码 `ws://`） | 由反向代理终止，容器内保持明文 |
 | 鉴权 | 出站携带 token | 入站校验 token + 来源 IP 白名单 |
 | 健康检查 | 无 | `GET /healthz` 返回监听与连接状态 |
+| JSON 卡片 | 发 `[unsupported:json]` 占位文本 | 编成标准 `json` 段，无效卡片直接报错 |
+| 合并转发落库 | 跨会话转发不存记录 | 走 Host `send.forward`，目标会话可见 |
+| 通知黑名单 | 仅按事件类型过滤 | 参与者（发起/操作/目标）任一命中即丢弃 |
+| 表情语义 | 工具描述硬编码 8 个 ID | 182 条中文描述 + `emoji_search` 关键词检索 |
 
 消息编解码、事件通知、LLM 工具（主动私聊、撤回、禁言、表情表态、合并转发）、QZone 等
-业务能力全部沿用上游实现，未改动。
+业务能力全部沿用上游实现，并在上述若干处做了修复与扩展。
+
+已对齐的上游修复：转发占位号 `1094950020` 剔除（1.3.2）、跨会话转发送达即落库（1.3.3）、
+私聊 poke 回声按 `sender_id` 判定（issue #32）。
 
 ## 2. 拓扑
 
@@ -198,9 +212,22 @@ uv run ruff check .
 - 空消息、空段数组、`group_id=0`、非法 JSON 与非字典载荷不会使队列或读循环崩溃。
 
 还覆盖双通道 token、IP/CIDR 白名单、`expect_self_id` 和 `/healthz` 信息保护，以及配置迁移。
-测试数量以 `uv run pytest -q` 实时输出为准（当前为 68 passed）。
 
-真实宿主端到端（MaiBot v1.3.14 / SDK 2.16 / aiohttp 3.14）：模拟客户端连入容器内监听，
+当前测试规模：**202 passed / 1 skipped**（跳过项需要 `pysilk` 原生库）。数量以
+`uv run pytest -q` 实时输出为准。
+
+新增能力的专项覆盖：
+
+- **JSON 卡片**（`tests/test_json_card.py`，18 条）：SDK 包装、dict/字符串两种载荷、
+  顶层 `json` 段、签名等字段原样保留、11 种无效卡片全部抛 `ValueError`、
+  与文本混发时顺序不变；
+- **表情语义**（`tests/test_emoji_semantics.py`，24 条）：182 条描述与权威表 ID 一致性、
+  关键词检索排序（名称命中优先于标签）、未知 ID 本地拦截、关键词分支不触发贴表情；
+- **上游同步修复**（`tests/test_upstream_sync_fixes.py`，31 条）：转发占位号剔除、
+  跨会话转发走 Host API 且底层 `call_action` 不再被调用、通知黑名单命中五种参与者字段、
+  私聊 poke 回声按 `sender_id` 丢弃。
+
+真实宿主端到端（MaiBot v1.4.8 / SDK 2.16 / aiohttp 3.14）：模拟客户端连入容器内监听，
 依次触发 `get_version_info` → `get_login_info` → `get_group_info`，随后推送的群消息在
 `mai_messages` 中落库（`platform=qq`），证明「SnowLuma → 适配器 → MaiBot」整条链路可用。
 
@@ -211,8 +238,46 @@ uv run ruff check .
 - TLS 需由反向代理终止，插件自身不监听 `wss://`；
 - 只提供反向 WS 服务端：上游的正向 WS 客户端已移除，旧 `[client]` 配置段不再生效
   （升级时仅迁移其中的 `client_type`，其余连接参数丢弃）。
+- **不做断线历史补录**。当前 MaiBot 的入站链路没有「只存库、不触发回复」的语义：
+  `host.route_message` → `PlatformIOManager.accept_inbound` 之后会无条件投递到
+  `chat_bot.receive_message`，最终进入 Maisaka 的 `preprocess()` 决策流程。因此把断线期间的
+  旧消息重放进普通入站流程，会让机器人对几小时前的消息发起回复。在 Host 提供专门的
+  「历史归档」入站语义之前，本项目不实现自动补录（详见上游 issue #27 的同类讨论）。
 
-## 8. 上游业务能力（沿用）
+## 9. 出站扩展能力
+
+### JSON / 小程序卡片
+
+支持通过 SDK 的 `ctx.send.custom("json", ...)` 发送 QQ 小程序卡片（对齐上游 issue #26）。
+
+```python
+import json
+
+card = {
+    "app": "com.tencent.miniapp_01",
+    "meta": {"detail_1": {"title": "标题", "desc": "描述", "qqdocurl": "https://..."}},
+}
+await self.ctx.send.custom("json", json.dumps(card, ensure_ascii=False), stream_id)
+```
+
+编码规则：
+
+| Host 侧输入 | 出站 OneBot 段 |
+| --- | --- |
+| `DictComponent(data={"type": "json", "data": <卡片>})` | `{"type": "json", "data": {"data": <JSON 字符串>}}` |
+| `{"type": "json", "data": {"data": <卡片>}}` | 同上 |
+| `{"type": "json", "data": <卡片>}` | 同上 |
+
+卡片可以是 dict 或已序列化的 JSON 字符串，统一归一化成字符串（`ensure_ascii=False`，
+中文不转义，签名等字段原样保留）。
+
+**无效卡片会在发送前抛 `ValueError`**，不再像上游 v1.1.13 那样发出
+`[unsupported:json]` 占位文本却回报发送成功。拦截的情况包括：空值、非法 JSON、
+数组或标量、空对象、缺少 `app`/`meta` 字段。
+
+卡片可与文本混发，顺序保持不变（例如先发卡片、再发文字感想）。
+
+## 10. 上游业务能力（沿用）
 
 ### 群消息发送确认
 
@@ -316,7 +381,7 @@ data = await self.ctx.api.call(
 | 语音 `get_record` 格式 | `wav` | `mp3`（silk 自动转码兜底） |
 | QZone API | 不支持（显式报错） | 支持 |
 
-## 9. 来源与许可
+## 11. 来源与许可
 
 本项目是 [`Mai-with-u/MaiBot-SnowLuma-Adapter`](https://github.com/Mai-with-u/MaiBot-SnowLuma-Adapter)
 的衍生作品：业务层代码来自上游，传输层与配置为新增实现。遵循上游 **GPL-3.0-or-later**，

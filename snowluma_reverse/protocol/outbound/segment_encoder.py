@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Callable, Dict, List, Mapping, Optional
 
+import json
 import logging
 import re
 
@@ -74,6 +75,7 @@ class QQOutboundSegmentEncoder:
             "forward": self._build_forward_segments,
             "image": self._build_image_segments,
             "imageurl": self._build_imageurl_segments,
+            "json": self._build_json_segments,
             "music": self._build_music_segments,
             "reply": self._build_reply_segments,
             "text": self._build_text_segments,
@@ -634,6 +636,74 @@ class QQOutboundSegmentEncoder:
             )
         return built_nodes
 
+    def _build_json_segments(self, item: Mapping[str, Any]) -> List[Dict[str, Any]]:
+        """构造顶层 ``json`` 消息段（插件直接发送 OneBot 风格段时使用）。
+
+        Args:
+            item: Host 侧消息段，``data`` 可能是 ``{"data": <卡片>}`` 或直接是卡片。
+
+        Returns:
+            List[Dict[str, Any]]: OneBot ``json`` 消息段列表。
+        """
+        item_data = item.get("data")
+        # 兼容 {"data": {"data": "...card..."}} 与 {"data": "<card>"} 两种写法
+        if isinstance(item_data, Mapping) and "data" in item_data:
+            raw_payload: Any = item_data.get("data")
+        else:
+            raw_payload = item_data
+        return [self._build_json_card_segment(raw_payload)]
+
+    def _build_json_card_segment(self, raw_payload: Any) -> Dict[str, Any]:
+        """构造 QQ 小程序 / JSON 卡片消息段。
+
+        Host 的 ``ctx.send.custom("json", ...)`` 会包装成
+        ``DictComponent(data={"type": "json", "data": <卡片>})``，其中卡片可能是
+        已序列化的 JSON 字符串，也可能是 dict。OneBot 的 ``json`` 段要求
+        ``data.data`` 是 JSON 字符串，因此这里统一归一化成字符串。
+
+        无效卡片（空值、解析失败、非对象、缺少 ``app``/``meta``）直接抛
+        ``ValueError``，避免像以前那样发出 ``[unsupported:json]`` 占位文本
+        却回报发送成功。
+
+        Args:
+            raw_payload: ``DictComponent`` 内 ``type=json`` 的载荷。
+
+        Returns:
+            Dict[str, Any]: ``{"type": "json", "data": {"data": <json_str>}}``。
+
+        Raises:
+            ValueError: 卡片内容缺失或不是合法的卡片对象。
+        """
+        if raw_payload is None:
+            raise ValueError("json 卡片内容为空")
+
+        if isinstance(raw_payload, str):
+            card_text = raw_payload.strip()
+        elif isinstance(raw_payload, Mapping):
+            card_text = json.dumps(dict(raw_payload), ensure_ascii=False)
+        else:
+            raise ValueError(f"json 卡片内容必须是对象或 JSON 字符串，收到 {type(raw_payload).__name__}")
+
+        if not card_text:
+            raise ValueError("json 卡片内容为空")
+
+        try:
+            card_object = json.loads(card_text)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"json 卡片不是合法 JSON: {exc}") from exc
+
+        if not isinstance(card_object, dict):
+            raise ValueError("json 卡片必须是 JSON 对象，不能是数组或标量")
+        if not card_object:
+            raise ValueError("json 卡片内容为空对象")
+        # QQ 卡片至少要有 app 与 meta，缺失时协议端会拒收，提前报错便于排查。
+        if "app" not in card_object or "meta" not in card_object:
+            raise ValueError(
+                "json 卡片缺少必要字段 app/meta，不是 QQ 小程序卡片格式"
+            )
+
+        return {"type": "json", "data": {"data": card_text}}
+
     def _build_dict_component_segment(self, item_data: Mapping[str, Any]) -> Dict[str, Any]:
         """尽力将 ``DictComponent`` 转换为 OneBot 消息段。
 
@@ -647,6 +717,8 @@ class QQOutboundSegmentEncoder:
         raw_payload = item_data.get("data", item_data)
         if raw_type == "file":
             return self._build_file_segment(raw_payload)
+        if raw_type == "json":
+            return self._build_json_card_segment(raw_payload)
         if raw_type == "music":
             return self._build_music_segment(raw_payload)
         if raw_type == "video":

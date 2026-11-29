@@ -2,6 +2,43 @@
 
 本项目从 `MaiBot-SnowLuma-Adapter` 1.1.8 派生，上游历史见 `UPSTREAM-CHANGELOG.md`。
 
+## 4.8.0
+
+### 新增
+
+- **JSON / 小程序卡片出站**（对齐上游 issue #26）：支持 `ctx.send.custom("json", ...)`
+  发送 QQ 小程序卡片。以前会被编成 `[unsupported:json]` 占位文本，调用方还会把占位文本
+  的成功回执误认为卡片发送成功。
+  - 支持三种输入：SDK 的 `DictComponent(data={"type":"json","data":<卡片>})`、
+    顶层 `{"type":"json","data":{"data":<卡片>}}`、`{"type":"json","data":<卡片>}`；
+  - 卡片可为 dict 或已序列化 JSON 字符串，统一归一化成字符串
+    （`ensure_ascii=False`，中文不转义，签名等字段原样保留）；
+  - 输出标准 OneBot 段 `{"type":"json","data":{"data":<json_str>}}`；
+  - **无效卡片发送前抛 `ValueError`**：空值、非法 JSON、数组/标量、空对象、
+    缺少 `app`/`meta`。不再静默发占位文本；
+  - 可与文本混发，顺序不变。
+
+### 文档
+
+- README 补充徽章区（版本/许可/Python/OneBot/传输方向/宿主平台/测试数/最近提交/星标 +
+  两个访问量统计），所有徽章 URL 实测可加载。
+- README 新增「9. 出站扩展能力」章节，交付 JSON 卡片的用法、编码规则与错误行为。
+- 修正 README 章节编号重复（原有两个「8.」），并更新过期的测试数量（68 → 202）。
+
+### 未实现
+
+- **断线历史消息自动补录**（上游 issue #27）：经核查，当前 MaiBot 入站链路没有
+  「只存库、不触发回复」的语义 —— `host.route_message` 经
+  `PlatformIOManager.accept_inbound` 后无条件投递 `chat_bot.receive_message`，
+  最终进入 Maisaka 的 `preprocess()` 决策流程；`route_metadata` 只做附加元数据，
+  不抑制回复。旧消息重放会让机器人对着几小时前的消息发言。
+  在 Host 提供专门的「历史归档」入站语义之前不实现，已在 README「已知限制」中写明原因。
+
+### 验证
+
+- 新增 `tests/test_json_card.py` 18 条测试；全量 **202 passed / 1 skipped**
+  （跳过项需 `pysilk` 原生库）；容器内 v4.8.0 加载成功无 error。
+
 ## 4.7.2
 
 ### 修复（对齐上游 issue #32）
