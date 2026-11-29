@@ -378,3 +378,82 @@ def test_forward_reports_host_send_failure():
 
     assert result["success"] is False
     assert "风控" in result["error"]
+
+
+# ---------------------------------------------------------------------------
+# 4. 私聊 poke 回声必须按 sender_id 判断（对齐上游 issue #32）
+# ---------------------------------------------------------------------------
+
+_SELF_ID = "10001"
+
+
+async def _resolve_display(group_id: str, user_id: str, default: str) -> str:
+    return f"N{user_id}"
+
+
+def _render_poke(payload: Dict[str, Any], group_id: str = "") -> str:
+    from snowluma_reverse.protocol.notice.renderer import QQNoticeTextRenderer
+
+    renderer = QQNoticeTextRenderer()
+    return asyncio.run(
+        renderer._build_poke_notice_text(
+            payload, _resolve_display, group_id, _SELF_ID
+        )
+    )
+
+
+def test_private_poke_echo_from_self_is_dropped():
+    """机器人自己戳好友后回灌的回声必须丢弃，否则会自激刷戳。"""
+    text = _render_poke(
+        {
+            "notice_type": "notify",
+            "sub_type": "poke",
+            "user_id": "20002",       # 私聊里恒等于对端
+            "sender_id": _SELF_ID,    # 真正发起者是机器人自己
+            "target_id": "20002",
+        }
+    )
+    assert text == ""
+
+
+def test_private_poke_from_friend_is_kept():
+    """好友真的戳机器人时必须保留，不能被误判成自己。"""
+    text = _render_poke(
+        {
+            "notice_type": "notify",
+            "sub_type": "poke",
+            "user_id": "20002",
+            "sender_id": "20002",
+            "target_id": _SELF_ID,
+        }
+    )
+    assert text
+    assert "20002" in text
+
+
+def test_private_poke_without_sender_id_falls_back_to_user_id():
+    """老载荷没有 sender_id 时按 user_id 判断，自己戳仍要丢弃。"""
+    text = _render_poke(
+        {
+            "notice_type": "notify",
+            "sub_type": "poke",
+            "user_id": _SELF_ID,
+            "target_id": "20002",
+        }
+    )
+    assert text == ""
+
+
+def test_group_poke_uses_sender_id_and_keeps_text():
+    text = _render_poke(
+        {
+            "notice_type": "notify",
+            "sub_type": "poke",
+            "user_id": "20002",
+            "sender_id": "20002",
+            "target_id": _SELF_ID,
+        },
+        group_id="555",
+    )
+    assert "N20002" in text
+    assert "戳了戳" in text

@@ -124,19 +124,33 @@ class QQNoticeTextRenderer:
         group_id: str,
         self_id: str,
     ) -> str:
-        """构造戳一戳通知文本（含 raw_info 动作文）。"""
+        """构造戳一戳通知文本（含 raw_info 动作文）。
 
-        user_id = str(payload.get("user_id") or "").strip()
-        target_id = str(payload.get("target_id") or "").strip()
-        if self_id and user_id == self_id:
+        私聊 poke 的 ``user_id`` 恒等于对端好友，真正的发起者写在 ``sender_id``；
+        群聊里两者通常一致。判断「是不是自己戳的」必须优先看 ``sender_id``，
+        否则机器人自己戳好友后 NapCat 回灌的回声会被渲染成「对方戳了你」，
+        模型据此再戳一次，形成戳 → 回声 → 再戳的自激循环。
+        """
+
+        # QQ 官方戳一戳动作文默认从 raw_info 取，缺失时退回固定词。
+        raw_info = payload.get("raw_info")
+        # 私聊 poke 可能反过来：发起者不是 user_id，需要按 sender_id 校准。
+        sender_id = str(payload.get("sender_id") or "").strip()
+        poke_sender_id = sender_id or str(payload.get("user_id") or "").strip()
+
+        # 只有机器人自己发起的戳一戳回声才丢弃，别人的戳不能误判成自己。
+        if self_id and poke_sender_id == self_id:
             return ""
+
+        target_id = str(payload.get("target_id") or "").strip()
+        # 私聊里 user_id 是对端，展示名要按真实发起者取，否则会写错人。
+        user_id = poke_sender_id
 
         user_name = await resolve_display_name(group_id, user_id, "QQ用户")
         target_name = await resolve_display_name(group_id, target_id, "麦麦")
 
         first_text = "戳了戳"
         second_text = ""
-        raw_info = payload.get("raw_info")
         if isinstance(raw_info, list):
             first_text = self._extract_poke_raw_text(raw_info, 2, first_text)
             second_text = self._extract_poke_raw_text(raw_info, 4, second_text)
