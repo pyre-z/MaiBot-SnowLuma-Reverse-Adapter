@@ -192,6 +192,7 @@ class SnowLumaAdapterPlugin(
             ("recall_message", abilities.enable_recall_tool),
             ("mute", abilities.enable_mute_tool),
             ("react_emoji", abilities.enable_emoji_like_tool),
+            ("emoji_search", abilities.enable_emoji_like_tool),
             ("list_chat_streams", abilities.enable_forward_tool),
             ("forward_messages", abilities.enable_forward_tool),
         )

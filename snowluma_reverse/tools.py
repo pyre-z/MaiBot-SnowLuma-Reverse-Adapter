@@ -10,6 +10,7 @@ from maibot_sdk import Tool
 from maibot_sdk.types import ToolParameterInfo, ToolParamType
 
 from .data.faces import QQ_FACE_DESCRIPTIONS
+from .emoji_semantics import describe_emoji, format_hints, is_known_emoji, search_emojis
 from .dress import DressError, fetch_dress, format_summary, pick
 from .profile import MSG_ACTION_STYLE_GENERIC
 from .render import parse_color, render_card, to_base64_source
@@ -450,8 +451,12 @@ class QQLlmToolsMixin:
         "react_emoji",
         platforms="qq",
         description=(
-            "给一条消息贴表情表态（消息回应），如点赞、爱心等。"
-            "常用表情 ID：76=赞、66=爱心、63=玫瑰、21=可爱、5=流泪、78=握手（戏谑的志同道合）、144=喝彩。424=续标识(表达刺激或极度同意）"
+            "给一条消息贴 QQ 表情回应（消息回应），如点赞、爱心、无语、吃瓜等。"
+            "emoji_id 支持两种写法：① 传中文情绪词（如「赞同」「无语」「吃瓜」）先用语义检索，"
+            "工具会返回匹配表情的 ID、名称和描述，再拿 ID 贴；② 直接传数字 ID。"
+            "常见 ID：76=赞、66=爱心、63=玫瑰、21=可爱、5=流泪、78=握手、144=喝彩、"
+            "174=无奈、357=裂开、271=吃瓜、46=猪头。"
+            "如果想表达的情绪不在上面，就先传情绪词查一下，别凭印象编 ID。"
         ),
         parameters=[
             ToolParameterInfo(
@@ -462,8 +467,11 @@ class QQLlmToolsMixin:
             ),
             ToolParameterInfo(
                 name="emoji_id",
-                param_type=ToolParamType.INTEGER,
-                description="QQ 表情 ID，如 76 表示赞。",
+                param_type=ToolParamType.STRING,
+                description=(
+                    "表情 ID（如「76」），或中文情绪词（如「赞同」「无语」「吃瓜」）。"
+                    "传情绪词时不会贴表情，而是返回匹配的情绪表情供你挑选。"
+                ),
                 required=True,
             ),
         ],
@@ -476,8 +484,35 @@ class QQLlmToolsMixin:
         emoji_id: Any = "",
         **kwargs: Any,
     ) -> Dict[str, Any]:
-        """给指定消息贴表情表态。"""
+        """给指定消息贴表情表态；emoji_id 传中文时改为语义检索。"""
         del kwargs
+
+        raw_emoji = str(emoji_id or "").strip()
+
+        # 非纯数字 → 当作情绪词做语义检索，不真的贴表情
+        if raw_emoji and not raw_emoji.lstrip("+-").isdigit():
+            matches = search_emojis(raw_emoji, limit=5)
+            if not matches:
+                return {
+                    "success": False,
+                    "error": (
+                        f"没找到和「{raw_emoji}」对应的表情。"
+                        "换个更常见的情绪词试试，如：开心、无语、赞同、吃瓜、裂开、流汗、猪头。"
+                    ),
+                }
+            hints = format_hints(matches)
+            self.ctx.logger.info(
+                f"表情语义检索: keyword={raw_emoji} 命中 {len(matches)} 个"
+            )
+            return {
+                "success": True,
+                "content": (
+                    f"「{raw_emoji}」匹配到这些表情：{hints}。"
+                    "选一个把它的数字 ID 再传给本工具即可贴上去。"
+                ),
+                "keyword": raw_emoji,
+                "candidates": matches,
+            }
 
         try:
             normalized_message_id = self._normalize_message_id(message_id, "message_id")
@@ -485,9 +520,18 @@ class QQLlmToolsMixin:
             return {"success": False, "error": str(exc)}
 
         try:
-            normalized_emoji_id = self._normalize_positive_int(emoji_id, "emoji_id")
+            normalized_emoji_id = self._normalize_positive_int(raw_emoji, "emoji_id")
         except ValueError as exc:
             return {"success": False, "error": str(exc)}
+
+        # ID 不在映射表里就拦下，避免协议端静默失败或贴错表情
+        if not is_known_emoji(str(normalized_emoji_id)):
+            nearby = search_emojis(str(normalized_emoji_id), limit=3)
+            hint = format_hints(nearby) if nearby else "换个情绪词查一下"
+            return {
+                "success": False,
+                "error": f"表情 ID {normalized_emoji_id} 不在已知表情表中。可以试试：{hint}",
+            }
 
         try:
             await self._require_query_service().set_message_emoji_like(
@@ -499,16 +543,86 @@ class QQLlmToolsMixin:
             return {"success": False, "error": str(exc)}
 
         emoji_name = QQ_FACE_DESCRIPTIONS.get(str(normalized_emoji_id), "")
+        semantics = describe_emoji(str(normalized_emoji_id))
         emoji_text = f"[{emoji_name}]" if emoji_name else f"[表情{normalized_emoji_id}]"
+        extra = ""
+        if semantics:
+            extra = f"（{semantics['description']}）"
         self.ctx.logger.info(
-            f"已贴表情表态: message_id={normalized_message_id} emoji_id={normalized_emoji_id}"
+            f"已贴表情表态: message_id={normalized_message_id} "
+            f"emoji_id={normalized_emoji_id} name={emoji_name or '-'}"
         )
         return {
             "success": True,
-            "content": f"已对消息 {normalized_message_id} 贴上{emoji_text}表情。",
+            "content": f"已对消息 {normalized_message_id} 贴上{emoji_text}表情{extra}。",
             "message_id": str(normalized_message_id),
             "emoji_id": normalized_emoji_id,
             "emoji_name": emoji_name or None,
+            "emoji_description": (semantics or {}).get("description") or None,
+        }
+
+    @Tool(
+        "emoji_search",
+        platforms="qq",
+        description=(
+            "按中文情绪或场景查 QQ 表情，返回表情 ID、名称和一句话描述。"
+            "想贴表情但不确定用哪个 ID 时先调这个，别凭印象编 ID。"
+            "例如查「无语」会返回 174=无奈、357=裂开、22=白眼。"
+        ),
+        parameters=[
+            ToolParameterInfo(
+                name="keyword",
+                param_type=ToolParamType.STRING,
+                description="中文情绪词或场景词，如：开心、无语、赞同、吃瓜、裂开、摸鱼、猪头。",
+                required=True,
+            ),
+            ToolParameterInfo(
+                name="limit",
+                param_type=ToolParamType.INTEGER,
+                description="最多返回几个结果，默认 5，范围 1-10。",
+                required=False,
+            ),
+        ],
+        enabled=False,
+        visibility="visible",
+    )
+    async def tool_emoji_search(
+        self,
+        keyword: Any = "",
+        limit: Any = 5,
+        **kwargs: Any,
+    ) -> Dict[str, Any]:
+        """按关键词检索表情语义。"""
+        del kwargs
+
+        query = str(keyword or "").strip()
+        if not query:
+            return {"success": False, "error": "请传入中文情绪词，如「无语」「赞同」。"}
+
+        try:
+            wanted = int(limit)
+        except (TypeError, ValueError):
+            wanted = 5
+        wanted = max(1, min(10, wanted))
+
+        matches = search_emojis(query, limit=wanted)
+        if not matches:
+            return {
+                "success": False,
+                "error": (
+                    f"没找到和「{query}」相关的表情。"
+                    "试试更常见的词：开心、无语、赞同、吃瓜、裂开、流汗、猪头、摸鱼。"
+                ),
+            }
+
+        self.ctx.logger.info(
+            f"表情语义检索(emoji_search): keyword={query} 命中 {len(matches)} 个"
+        )
+        return {
+            "success": True,
+            "content": f"「{query}」可用表情：{format_hints(matches)}",
+            "keyword": query,
+            "candidates": matches,
         }
 
     @Tool(
