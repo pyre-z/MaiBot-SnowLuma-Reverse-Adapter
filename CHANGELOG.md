@@ -2,6 +2,38 @@
 
 本项目从 `MaiBot-SnowLuma-Adapter` 1.1.8 派生，上游历史见 `UPSTREAM-CHANGELOG.md`。
 
+## 4.7.1
+
+### 修复（对齐上游 1.1.13 / 1.3.2 / 1.3.3）
+
+- **合并转发占位号污染人物画像**：QQ 合并转发会用同一个占位号 `1094950020`
+  代指不同原作者。此前直接把它当真实 QQ 号写入转发节点，多作者转发（如转发一篇文章）
+  会被 Host 记成同一个人说的话，污染人物画像与长期记忆。现在新增
+  `normalize_forward_author_id()` 剔除占位号，节点仍保留昵称与正文，只是不绑定身份。
+  入站解析的两处作者取值都已改走该函数。
+- **跨会话合并转发不落库**：此前 `forward_messages` 直接调底层
+  `action_service.call_action("send_forward_msg")`，绕过 Host 的发送链路，
+  导致目标群/私聊的聊天记录里查不到这条转发、机器人上下文也没有。现在改为
+  `ctx.chat.open_session()` 取目标 `stream_id` 后走 `ctx.send.forward()`，
+  并显式带上 `storage_message=True` 与 `sync_to_maisaka_history=True`，
+  与上游 1.3.3 的处理一致。
+- **通知事件不检查用户黑名单**：此前 `is_notice_event_allowed()` 只看事件类型开关，
+  被拉黑的人戳一戳、撤回消息仍会进入上下文。现在会检查通知涉及的
+  `user_id`/`operator_id`/`target_id`/`sender_id`/`sub_id` 任一命中 `ban_user_id` 即丢弃。
+  签名新增可选参数，旧的 3 参数调用保持可用。
+
+### 变更
+
+- `tool_forward_messages` 打开目标会话时显式传入 `account_id` 与
+  `scope=settings.server.connection_id`，便于多账号路由。
+- 通知被过滤时的日志从「未启用」改为「未启用或涉及黑名单用户」，避免误导排查。
+
+### 验证
+
+- 新增 `tests/test_upstream_sync_fixes.py` 27 条测试，覆盖占位号剔除、跨会话转发
+  走 Host API（并断言底层 `call_action` 不再被调用）、黑名单命中五种参与者字段、
+  旧调用兼容；全量 180 passed / 1 skipped（`pysilk` 原生库缺失属环境问题）。
+
 ## 4.7.0
 
 ### 新增

@@ -12,6 +12,27 @@ from .cards import QQInboundCardMixin
 from .text import QQInboundTextMixin
 from uuid import uuid4
 
+# QQ 合并转发会用同一个占位号代指不同的原作者。若不剔除，多作者转发会被
+# Host 记成同一个人说的话，污染人物画像与长期记忆。
+FORWARD_PLACEHOLDER_USER_IDS = frozenset({"1094950020"})
+
+
+def normalize_forward_author_id(value: Any) -> Optional[str]:
+    """把合并转发节点里的作者 QQ 号归一化，剔除 QQ 的占位号。
+
+    Args:
+        value: 原始作者标识（``user_id`` / ``uin`` 字段）。
+
+    Returns:
+        Optional[str]: 可用的 QQ 号；占位号或空值时返回 ``None``，
+        让 Host 只保留昵称与正文、不绑定身份。
+    """
+    normalized = str(value or "").strip()
+    if not normalized or normalized in FORWARD_PLACEHOLDER_USER_IDS:
+        return None
+    return normalized
+
+
 
 class QQInboundSegmentsMixin(QQInboundCardMixin, QQInboundTextMixin):
     async def convert_segments(self, payload: QQPayload, self_id: str) -> Tuple[QQSegments, bool]:
@@ -568,14 +589,12 @@ class QQInboundSegmentsMixin(QQInboundCardMixin, QQInboundTextMixin):
 
             forward_nodes.append(
                 {
-                    "user_id": str(
+                    "user_id": normalize_forward_author_id(
                         sender.get("user_id")
                         or sender.get("uin")
                         or node_data.get("user_id")
                         or node_data.get("uin")
-                        or ""
-                    ).strip()
-                    or None,
+                    ),
                     "user_nickname": str(
                         sender.get("nickname")
                         or sender.get("name")
@@ -644,7 +663,7 @@ class QQInboundSegmentsMixin(QQInboundCardMixin, QQInboundTextMixin):
             return {}
 
         normalized_sender: Dict[str, Any] = {}
-        user_id = str(node_data.get("user_id") or node_data.get("uin") or "").strip()
+        user_id = normalize_forward_author_id(node_data.get("user_id") or node_data.get("uin")) or ""
         nickname = str(node_data.get("nickname") or node_data.get("name") or "").strip()
         cardname = str(node_data.get("card") or "").strip()
         if user_id:

@@ -198,9 +198,15 @@ class QQEventRouter:
 
         notice_type = str(payload.get("notice_type") or "").strip()
         sub_type = str(payload.get("sub_type") or "").strip()
-        if not runtime.notice_filter.is_notice_event_allowed(notice_type, sub_type, settings.notice):
+        if not runtime.notice_filter.is_notice_event_allowed(
+            notice_type,
+            sub_type,
+            settings.notice,
+            payload,
+            settings.filters,
+        ):
             self._logger.debug(
-                f"通知事件未启用，已丢弃: {notice_type}.{sub_type or '<空>'}"
+                f"通知事件被过滤丢弃: {notice_type}.{sub_type or '<空>'}（未启用或涉及黑名单用户）"
             )
             return
 

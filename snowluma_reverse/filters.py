@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any, List, Pattern
+from typing import Any, List, Mapping, Pattern
 
 from .config import QQFilterConfig, QQNoticeConfig
 
@@ -145,8 +145,75 @@ class QQNoticeFilter:
         notice_type: str,
         sub_type: str,
         notice_config: QQNoticeConfig,
+        payload: Any = None,
+        filter_config: Any = None,
     ) -> bool:
         """判断指定通知事件是否允许注入 Host。
+
+        先按事件类型白名单判断开关，再检查事件涉及的每个用户是否在消息过滤
+        黑名单里 —— 通知可能同时涉及发起者、操作者和目标，任一命中都丢弃，
+        否则拉黑的人点个戳或撤回一条消息仍会进入上下文。
+
+        Args:
+            notice_type: 通知事件主类型。
+            sub_type: 通知事件子类型；无子类型时为空字符串。
+            notice_config: 当前生效的通知事件配置。
+            payload: 原始通知载荷；为 ``None`` 时跳过黑名单检查（兼容旧调用）。
+            filter_config: 当前生效的消息过滤配置；含 ``ban_user_id`` 黑名单。
+
+        Returns:
+            bool: 若该通知允许继续进入 Host，则返回 ``True``。
+        """
+        if not self._is_notice_type_enabled(notice_type, sub_type, notice_config):
+            return False
+        if payload is not None and filter_config is not None:
+            if self._notice_hits_blacklist(payload, filter_config):
+                return False
+        return True
+
+    def _notice_hits_blacklist(self, payload: Any, filter_config: Any) -> bool:
+        """检查通知载荷里涉及的任一用户是否被拉黑。
+
+        Args:
+            payload: 原始 OneBot 通知载荷。
+            filter_config: 消息过滤配置。
+
+        Returns:
+            bool: 命中黑名单返回 ``True``。
+        """
+        blacklist = {
+            str(item).strip()
+            for item in (getattr(filter_config, "ban_user_id", None) or [])
+            if str(item).strip()
+        }
+        if not blacklist:
+            return False
+
+        payload_mapping: Mapping[str, Any] = payload if isinstance(payload, Mapping) else {}
+        # 通知的参与者分散在不同字段：戳一戳是 user_id/target_id，
+        # 撤回是 user_id/operator_id，群管理是 user_id/operator_id。
+        for field_name in (
+            "user_id",
+            "operator_id",
+            "target_id",
+            "sender_id",
+            "sub_id",
+        ):
+            candidate = str(payload_mapping.get(field_name) or "").strip()
+            if candidate and candidate in blacklist:
+                self._logger.debug(
+                    f"通知事件涉及黑名单用户 {candidate}（字段 {field_name}），已丢弃"
+                )
+                return True
+        return False
+
+    def _is_notice_type_enabled(
+        self,
+        notice_type: str,
+        sub_type: str,
+        notice_config: QQNoticeConfig,
+    ) -> bool:
+        """仅按事件类型判断开关是否放行。
 
         Args:
             notice_type: 通知事件主类型。
@@ -154,7 +221,7 @@ class QQNoticeFilter:
             notice_config: 当前生效的通知事件配置。
 
         Returns:
-            bool: 若该通知允许继续进入 Host，则返回 ``True``。
+            bool: 该类型是否启用。
         """
         if not notice_config.enabled:
             return False

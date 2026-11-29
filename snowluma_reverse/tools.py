@@ -838,22 +838,65 @@ class QQLlmToolsMixin:
                     return {"success": False, "error": f"无法读取上下文图片: {selection['source_id']} index={selection['index']}"}
                 forward_nodes.append({"user_id": bot_id, "user_nickname": bot_name, "content": image_segments})
 
-        # 组装 forward 段并复用出站编解码链路：参数键按画像取值，消息段统一编码。
-        outbound_message: Dict[str, Any] = {
-            "message_info": {"group_info": {}, "user_info": {}, "additional_config": {}},
-            "raw_message": [{"type": "forward", "data": forward_nodes}],
-        }
-        route: Dict[str, Any] = {"group_id": normalized_target_group_id, "user_id": normalized_target_user_id}
+        # 组装 forward 段并交给 Host 发送：只有走 Host 的发送接口，
+        # 目标会话才会留下转发记录、上下文也能查到这条消息。
+        settings = self._load_settings()
+        target_chat_type = "group" if normalized_target_group_id else "private"
+        account_id = str(runtime_bundle.runtime_state.account_id or "").strip()
+        if not account_id:
+            return {"success": False, "error": "无法确认当前连接的机器人身份"}
+
         try:
-            actions = runtime_bundle.outbound_codec.build_outbound_actions(outbound_message, route)
+            target_session = await self.ctx.chat.open_session(
+                platform="qq",
+                chat_type=target_chat_type,
+                group_id=normalized_target_group_id or "",
+                user_id=normalized_target_user_id or "",
+                account_id=account_id,
+                scope=settings.server.connection_id,
+            )
+        except Exception as exc:
+            return {"success": False, "error": f"打开目标会话失败: {exc}"}
+
+        target_stream_id = ""
+        if isinstance(target_session, Mapping):
+            if target_session.get("success") is False:
+                return {
+                    "success": False,
+                    "error": str(target_session.get("error") or "打开目标会话失败"),
+                }
+            target_stream_id = str(
+                target_session.get("stream_id") or target_session.get("session_id") or ""
+            ).strip()
+        if not target_stream_id:
+            return {"success": False, "error": "目标会话缺少 stream_id"}
+
+        # Host 侧接受 {user_id, nickname, content} 形式的节点，content 为消息段列表。
+        forward_messages_payload: List[Dict[str, Any]] = []
+        for node in forward_nodes:
+            forward_messages_payload.append(
+                {
+                    "user_id": str(node.get("user_id") or ""),
+                    "nickname": str(node.get("user_nickname") or "插件消息"),
+                    "user_cardname": str(node.get("user_cardname") or ""),
+                    "content": node.get("content") or [],
+                }
+            )
+
+        try:
+            sent = await self.ctx.send.forward(
+                forward_messages_payload,
+                target_stream_id,
+                storage_message=True,
+                sync_to_maisaka_history=True,
+            )
         except Exception as exc:
             return {"success": False, "error": str(exc)}
 
-        try:
-            for action_name, params in actions:
-                await runtime_bundle.action_service.call_action(action_name, params)
-        except Exception as exc:
-            return {"success": False, "error": str(exc)}
+        if sent is False:
+            return {"success": False, "error": "合并转发发送失败"}
+        if isinstance(sent, Mapping) and sent.get("success") is False:
+            return {"success": False, "error": str(sent.get("error") or "合并转发发送失败")}
 
         target_text = (
             f"群 {normalized_target_group_id}" if normalized_target_group_id else f"用户 {normalized_target_user_id} 的私聊"
