@@ -2,6 +2,26 @@
 
 本项目从 `MaiBot-SnowLuma-Adapter` 1.1.8 派生，上游历史见 `UPSTREAM-CHANGELOG.md`。
 
+## 4.10.0
+
+### 新增
+
+- **`post_type=request` 事件（好友申请 / 入群申请）注入 Host**。此前路由器只处理
+  `message` / `notice` / `meta_event`，申请事件在读循环里入队后就被静默丢弃 ——
+  日志里能看到对端推了「好友请求」，Host 侧却什么都收不到。
+  - `router.py` 新增 `request` 分派与 `handle_request_event` / `route_request_payload`，
+    复用通知的 `route_message` 通道，不新造注入路径；
+  - 新增 `protocol/request` 编解码，输出结构与通知一致（`is_notify=True`），
+    `additional_config` 用 `napcat_request_*` 前缀与通知键隔离，并原样保留审批所需的 `flag`；
+  - 申请文本区分「申请加好友 / 申请加群 / 被邀请加入 / 他人互邀」四种语义；
+  - `[notice]` 新增 `enable_friend_request` / `enable_group_request`，默认开启；
+  - 新增 `approve_request` 工具（默认关闭）：按 `retcode` 判定成败，失败如实上报；
+  - 去重键优先用 `flag`，重复推送（重连回灌 / 多消费者）只处理一次。
+
+### 修复
+
+- 昵称查询失败时不再渲染成「123（123）」这种重复展示。
+
 ## 4.9.0
 
 ### 新增

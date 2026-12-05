@@ -2,7 +2,7 @@
 
 <p align="center">
   <img src="https://widget.pyre-z.me/counter/badge/snowluma-reverse-adapter?label=views&style=flat-square" alt="views">
-  <img src="https://widget.pyre-z.me/badge/version-4.9.0-ff69b4?style=flat-square" alt="version">
+  <img src="https://widget.pyre-z.me/badge/version-4.10.0-ff69b4?style=flat-square" alt="version">
   <img src="https://widget.pyre-z.me/badge/license-GPL--3.0-007ec6?style=flat-square" alt="license">
   <img src="https://widget.pyre-z.me/badge/OneBot-v11-00A3E0?style=flat-square" alt="OneBot v11">
 </p>
