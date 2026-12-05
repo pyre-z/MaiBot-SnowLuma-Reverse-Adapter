@@ -12,7 +12,7 @@ from pydantic import model_validator
 from .base import _normalize_string, SUPPORTED_CONFIG_VERSION
 from .sections import (
     QQChatAbilitiesConfig, QQDebugConfig, QQFilterConfig, QQMuteConfig,
-    QQNoticeConfig, QQPluginOptions, QQReverseServerConfig,
+    QQNoticeConfig, QQPluginOptions, QQReverseServerConfig, QQTempSessionConfig,
 )
 
 LOGGER = logging.getLogger("snowluma_adapter.config")
@@ -31,6 +31,7 @@ class QQPluginSettings(PluginConfigBase):
     filters: QQFilterConfig = Field(default_factory=QQFilterConfig)
     debug: QQDebugConfig = Field(default_factory=QQDebugConfig)
     mute: QQMuteConfig = Field(default_factory=QQMuteConfig)
+    temp_session: QQTempSessionConfig = Field(default_factory=QQTempSessionConfig)
 
     @model_validator(mode="before")
     @classmethod
@@ -75,6 +76,7 @@ class QQPluginSettings(PluginConfigBase):
             filters_section["ban_qq_bot"] = chat_section["ban_qq_bot"]
         mute_section = _as_mapping(raw_mapping.get("mute"))
         server_section = _as_mapping(raw_mapping.get("server"))
+        temp_session_section = _as_mapping(raw_mapping.get("temp_session"))
 
         # 正向模式已移除：只为 client_type 做迁移，其它 [client] 连接参数与旧版连接段一律丢弃。
         client_section = _as_mapping(raw_mapping.get("client"))
@@ -106,6 +108,7 @@ class QQPluginSettings(PluginConfigBase):
             "notice": notice_section,
             "plugin": plugin_section,
             "server": server_section,
+            "temp_session": temp_session_section,
         }
 
     @classmethod

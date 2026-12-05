@@ -32,6 +32,7 @@ from .debug import AdaDebugLogger
 from .profile import PROFILE_BY_TYPE, ClientProfile, ProfileState
 from .runtime import QQEventRouter, QQRuntimeBuilder, QQRuntimeBundle
 from .services import QQActionService, QQQueryService
+from .temp_session import TempSessionMixin
 
 
 class SnowLumaAdapterPlugin(
@@ -43,6 +44,7 @@ class SnowLumaAdapterPlugin(
     QQMessageApiMixin,
     QQQzoneApiMixin,
     QQSystemApiMixin,
+    TempSessionMixin,
     MaiBotPlugin,
 ):
     """SnowLuma / SnowLuma / NapCat 统一消息网关与 QQ 能力插件。"""
@@ -57,6 +59,7 @@ class SnowLumaAdapterPlugin(
         self._event_router: Optional[QQEventRouter] = None
         self._runtime_bundle: Optional[QQRuntimeBundle] = None
         self._debug_logger: Optional[AdaDebugLogger] = None
+        self._init_temp_session_state()
 
     def get_components(self) -> List[Dict[str, Any]]:
         """收集组件，并为 NapCat API 注册同名 SnowLuma 别名。"""

@@ -78,8 +78,13 @@ class QQActionService:
 
         if self._profile_state.profile.client_type != "snowluma":
             return
+        # 群临时会话的 send_msg 也带 group_id，但它是私聊，没有群序号可验。
+        # 只按 message_type 判定群消息，不能只看 group_id 是否存在。
+        message_type = str(params.get("message_type") or "").strip().lower()
         is_group_send = action_name in {"send_group_msg", "send_group_forward_msg"} or (
-            action_name in {"send_msg", "send_forward_msg"} and bool(params.get("group_id"))
+            action_name in {"send_msg", "send_forward_msg"}
+            and bool(params.get("group_id"))
+            and message_type != "private"
         )
         if not is_group_send:
             return

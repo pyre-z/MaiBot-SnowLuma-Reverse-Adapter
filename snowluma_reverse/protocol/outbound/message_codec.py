@@ -141,17 +141,26 @@ class QQOutboundCodec:
             or ""
         ).strip()
 
+        # 群临时会话：私聊出站光有 user_id 会被 QQ 拒（result=16 请先添加对方为好友），
+        # 必须把来源群一并带上，SnowLuma 才会走 send_private_msg(group_id=…) 的临时会话通道。
+        temp_group_id = "" if target_group_id else str(
+            additional_config.get("platform_io_temp_group_id")
+            or additional_config.get("temp_group_id")
+            or ""
+        ).strip()
+
         if self._contains_forward_segment(raw_message):
             account_id = str(message.get("account_id") or "").strip()
             return [self._build_forward_action(raw_message, account_id, target_group_id, target_user_id)]
 
-        return self._build_regular_actions(raw_message, target_group_id, target_user_id)
+        return self._build_regular_actions(raw_message, target_group_id, target_user_id, temp_group_id)
 
     def _build_regular_actions(
         self,
         raw_message: Any,
         target_group_id: str,
         target_user_id: str,
+        temp_group_id: str = "",
     ) -> List[OutboundAction]:
         """构造普通消息的动作序列，文件段按画像决定拆分或内联。
 
@@ -159,6 +168,7 @@ class QQOutboundCodec:
             raw_message: Host 侧 ``raw_message`` 字段。
             target_group_id: 目标群号；群聊出站时非空。
             target_user_id: 目标用户号；私聊出站时非空。
+            temp_group_id: 临时会话来源群号；纯好友私聊时为空。
 
         Returns:
             List[OutboundAction]: 动作序列。
@@ -178,7 +188,7 @@ class QQOutboundCodec:
                 return
             segments = self._segment_encoder.convert_segments(list(pending_segments))
             pending_segments.clear()
-            actions.append(self._build_send_action(segments, target_group_id, target_user_id))
+            actions.append(self._build_send_action(segments, target_group_id, target_user_id, temp_group_id))
 
         if not isinstance(raw_message, list):
             raw_message = [raw_message]
@@ -209,6 +219,7 @@ class QQOutboundCodec:
         segments: List[Dict[str, Any]],
         target_group_id: str,
         target_user_id: str,
+        temp_group_id: str = "",
     ) -> OutboundAction:
         """按画像构造单个消息发送动作。
 
@@ -216,6 +227,7 @@ class QQOutboundCodec:
             segments: 已转换的 OneBot 消息段列表。
             target_group_id: 目标群号；群聊出站时非空。
             target_user_id: 目标用户号；私聊出站时非空。
+            temp_group_id: 临时会话来源群号；带此值时私聊走临时会话通道。
 
         Returns:
             OutboundAction: 发送动作。
@@ -233,9 +245,23 @@ class QQOutboundCodec:
             raise ValueError("出站私聊消息缺少 target_user_id")
         if self._private_at_strip_enabled():
             segments = self._drop_private_at_segments(segments)
+
+        # 临时会话必须在私聊参数里带上来源 group_id，否则 QQ 按好友私聊处理并拒绝。
+        temp_group = str(temp_group_id or "").strip()
         if profile.msg_action_style == MSG_ACTION_STYLE_GENERIC:
-            return "send_msg", {"message_type": "private", "user_id": target_user_id, "message": segments}
-        return "send_private_msg", {"message": segments, "user_id": target_user_id}
+            params: Dict[str, Any] = {
+                "message_type": "private",
+                "user_id": target_user_id,
+                "message": segments,
+            }
+            if temp_group:
+                params["group_id"] = temp_group
+            return "send_msg", params
+
+        params = {"message": segments, "user_id": target_user_id}
+        if temp_group:
+            params["group_id"] = temp_group
+        return "send_private_msg", params
 
     def _private_at_strip_enabled(self) -> bool:
         """判断私聊是否剥离 at 段；未接线时按开启处理。"""

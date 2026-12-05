@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Callable, Dict
+from typing import Any, Callable, Dict, Tuple
 
 from ...services import QQQueryService
 from .envelope import QQInboundEnvelopeMixin
@@ -33,8 +33,11 @@ class QQInboundCodec(QQInboundEnvelopeMixin, QQInboundSegmentsMixin, QQInboundMe
         self._profile_state = profile_state
         self._load_settings = load_settings
         self._group_name_cache: Dict[str, str] = {}
+        # 临时会话成员名补查缓存: "group:user" -> (昵称, 群名片, 时间戳)
+        self._member_name_cache: Dict[str, Tuple[str, str, float]] = {}
 
     def clear_cache(self) -> None:
         """清空群名缓存（断连时调用，避免跨连接脏数据）。"""
         self._group_name_cache.clear()
+        self._member_name_cache.clear()
 

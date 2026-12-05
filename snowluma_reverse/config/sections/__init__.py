@@ -7,6 +7,7 @@ from .mute import QQMuteConfig
 from .notice import QQNoticeConfig
 from .plugin_options import QQPluginOptions
 from .reverse_server import QQReverseServerConfig
+from .temp_session import QQTempSessionConfig
 
 __all__ = [
     "QQChatAbilitiesConfig",
@@ -16,4 +17,5 @@ __all__ = [
     "QQNoticeConfig",
     "QQPluginOptions",
     "QQReverseServerConfig",
+    "QQTempSessionConfig",
 ]
