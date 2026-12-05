@@ -2,6 +2,46 @@
 
 本项目从 `MaiBot-SnowLuma-Adapter` 1.1.8 派生，上游历史见 `UPSTREAM-CHANGELOG.md`。
 
+## 4.9.0
+
+### 新增
+
+- **群临时会话（非好友私聊）完整支持**。此前临时会话的回复永远送不出去：上游只读顶层
+  `group_id`，而 OneBot v11 的来源群在 `sender.group_id`，来源群在进入 MaiBot 前就丢了，
+  出站退化成好友私聊并被 QQ 以 `result=16 请先添加对方为好友` 拒绝。
+  - 入站从 `sender.group_id` 读来源群；只有 `private` + `sub_type=group` 判定为临时会话，
+    好友私聊不受影响；
+  - 出站私聊分支带 `group_id`，`send_msg` 与 `send_private_msg` 两种画像都支持；
+  - `send_service.after_build_message` Hook 补回来源群，内存无记录时回退查消息库，
+    插件重载后依然能发；
+  - `maisaka.planner.before_request` 注入临时会话说明：来源群、说话人、是否已是好友；
+  - `chat.receive.after_process` 把聊天流名改成 `[临时]昵称（来自群名）`；
+  - 昵称优先级与核心一致（群名片 > QQ 昵称 > QQ 号）。推送不带昵称时向来源群
+    `get_group_member_info` 补查，5 分钟缓存 —— 否则临时会话的昵称会退化成 QQ 号。
+  - 新增 `[temp_session]` 配置节：开关、提示词模板、好友/非好友文案、流名模板均可调。
+  - 默认提示词写明两个做不到的互动动作（不能贴表情回应、不能戳一戳），
+    避免模型反复尝试；戳一戳带来源群号还会变成在群里戳人。
+
+### 修复
+
+- **临时会话「实际已送达却报失败」导致重复回复**。为临时会话补上 `group_id` 后，
+  群消息投递确认逻辑把「带 `group_id` 的 `send_msg`」当成了群消息，去 `get_msg` 索取
+  群序号而必然失败，上层据此重发，对方收到多条相同内容。
+  改为按 `message_type` 区分：`private` 跳过群序号校验，真群消息的校验保持不变。
+
+### 文档
+
+- README 新增「6. 群临时会话」章节（链路、配置、限制），并重排后续编号；
+- 补充「10.1 群消息发送确认」中临时会话与群消息的区分说明；
+- 更新测试规模（202 → 221），版本号在 `_manifest.json` / `pyproject.toml` /
+  `snowluma_reverse/__init__.py` 三处统一为 4.9.0（此前长期不一致）。
+
+### 验证
+
+- 新增 `tests/test_temp_session.py` 18 条；全量 **221 passed / 1 skipped**；
+- 真机两账号实发验证：入站来源群回填正确、出站走临时会话通道送达、
+  流名显示 `[临时]群名片（来自群名）`、单条消息只回一次且无重发。
+
 ## 4.8.0
 
 ### 新增

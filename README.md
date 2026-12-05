@@ -2,7 +2,7 @@
 
 <p align="center">
   <img src="https://widget.pyre-z.me/counter/badge/snowluma-reverse-adapter?label=views&style=flat-square" alt="views">
-  <img src="https://widget.pyre-z.me/badge/version-4.8.0-ff69b4?style=flat-square" alt="version">
+  <img src="https://widget.pyre-z.me/badge/version-4.9.0-ff69b4?style=flat-square" alt="version">
   <img src="https://widget.pyre-z.me/badge/license-GPL--3.0-007ec6?style=flat-square" alt="license">
   <img src="https://widget.pyre-z.me/badge/OneBot-v11-00A3E0?style=flat-square" alt="OneBot v11">
 </p>
@@ -23,6 +23,8 @@ OneBot v11 反向 WebSocket 客户端身份连入**，适合 MaiBot 在容器/�
 | TLS | 不支持（URL 硬编码 `ws://`） | 由反向代理终止，容器内保持明文 |
 | 鉴权 | 出站携带 token | 入站校验 token + 来源 IP 白名单 |
 | 健康检查 | 无 | `GET /healthz` 返回监听与连接状态 |
+| 群临时会话 | 丢来源群，回复被 QQ 拒绝 | 完整支持（见 [§6](#6-群临时会话)） |
+| 群消息投递确认 | 无 | 校验真实群序号，且不误判临时会话 |
 | JSON 卡片 | 发 `[unsupported:json]` 占位文本 | 编成标准 `json` 段，无效卡片直接报错 |
 | 合并转发落库 | 跨会话转发不存记录 | 走 Host `send.forward`，目标会话可见 |
 | 通知黑名单 | 仅按事件类型过滤 | 参与者（发起/操作/目标）任一命中即丢弃 |
@@ -182,7 +184,63 @@ SnowLuma 握手时携带 `X-Self-ID`（机器人 QQ 号）与 `Authorization`，
 - `allowed_ips` 支持单 IP 与 CIDR；
 - 未配置任何鉴权手段时拒绝启动，不会静默裸奔。
 
-## 6. 开发与测试
+## 6. 群临时会话
+
+QQ 的**群临时会话**允许非好友从群里点开私聊。它是一个受限通道，不是普通好友私聊：
+
+- 入站：`message_type=private` + `sub_type=group`，**来源群在 `sender.group_id`**，顶层没有 `group_id`；
+- 出站：必须带来源群 `group_id`，否则 QQ 按好友私聊处理，返回
+  `result=16 发送失败，请先添加对方为好友`。
+
+上游只读顶层 `group_id`，临时会话的来源群在进入 MaiBot 前就丢了，于是回复永远被 QQ 拒绝。
+本项目在适配器一侧补齐整条链路，**不需要改动 MaiBot 核心**。
+
+### 6.1 链路处理
+
+| 环节 | 做法 |
+| --- | --- |
+| 入站识别 | 从 `sender.group_id` 读来源群；只有 `private` + 有来源群才判定为临时会话，好友私聊不受影响 |
+| 出站路由 | 私聊分支带 `group_id`，`send_msg` 与 `send_private_msg` 两种画像都支持 |
+| 跨进程保持 | `send_service.after_build_message` Hook 补回来源群；内存无记录时回退查消息库，插件重载后依然能发 |
+| 提示词 | `maisaka.planner.before_request` 注入一条系统说明：来源群、说话人、是否已是好友 |
+| 聊天流命名 | `chat.receive.after_process` 改写 `user_cardname`，WebUI 显示 `[临时]昵称（来自群名）` |
+| 昵称补全 | 推送不带昵称时向来源群 `get_group_member_info` 补查，5 分钟缓存 |
+
+**昵称优先级与核心一致**：群名片 > QQ 昵称 > QQ 号
+（对齐 `src/maisaka/context/planner_messages.py` 的 `user_cardname or user_nickname or user_id`）。
+临时会话的推送里 `sender.nickname` 常常是空串 —— QQ 没下发 `memberName`，对方又不是好友，
+SnowLuma 查好友表也补不上 —— 所以必须向来源群补查，否则昵称会退化成 QQ 号。
+
+### 6.2 配置
+
+```toml
+[temp_session]
+enabled = true                # 关闭后回复退回好友私聊通道，非好友会被 QQ 拒绝
+inject_prompt = true          # 是否注入临时会话说明
+rename_stream = true          # 是否把聊天流名改成 [临时]昵称（来自群名）
+prompt_template = "…"         # 可用 {nickname} {user_id} {group_id} {group_name} {friend_state}
+friend_state_text = "（你和他还不是好友，这是群临时会话通道）"
+friend_state_text_known = "（你们已经是好友，这条只是从群里点开的临时会话）"
+stream_name_template = "[临时]{nickname}（来自{group_name}）"
+```
+
+好友判断依赖 `get_friend_list` 结果（缓存 5 分钟）；取不到时按**非好友**处理，宁严勿宽。
+
+默认提示词除了说明来源群与好友状态，还写明了两个做不到的互动动作，避免模型反复尝试：
+
+- **不能贴表情回应** —— QQ 私聊消息不支持，`set_msg_emoji_like` 会直接报
+  `emoji reactions are not supported on private messages`；
+- **不能戳一戳** —— poke 只对好友生效；若带上来源群号，会变成在**群里**戳人、惊动整个群。
+
+### 6.3 限制
+
+- **只能回，不能主动发起**。SnowLuma 的临时会话记录是纯内存的，窗口是「最后一次入站起 7 天」，
+  重启后要对方再发一条才恢复。对方关闭临时会话时同样发不出去
+  （`no such temp session`）。
+- 群消息投递确认逻辑（见 [§10.2](#102-群消息发送确认)）会把带 `group_id` 的私聊误判成群消息，
+  本项目已按 `message_type` 区分，临时会话不再出现「实际已送达却报失败」→ 模型重发刷屏。
+
+## 7. 开发与测试
 
 项目使用 uv 管理依赖，开发环境与测试命令：
 
@@ -195,7 +253,7 @@ uv run ruff check .
 实现位于根目录 flat 包 `snowluma_reverse/`，根目录 `plugin.py` 保持 MaiBot 插件包加载入口。
 更详细的模块职责和连接流程见 [docs/architecture.md](docs/architecture.md)。
 
-## 7. 已验证行为
+## 8. 已验证行为
 
 `uv run pytest -q` 使用 aiohttp 模拟反向客户端，并覆盖：
 
@@ -213,11 +271,15 @@ uv run ruff check .
 
 还覆盖双通道 token、IP/CIDR 白名单、`expect_self_id` 和 `/healthz` 信息保护，以及配置迁移。
 
-当前测试规模：**202 passed / 1 skipped**（跳过项需要 `pysilk` 原生库）。数量以
+当前测试规模：**221 passed / 1 skipped**（跳过项需要 `pysilk` 原生库）。数量以
 `uv run pytest -q` 实时输出为准。
 
 新增能力的专项覆盖：
 
+- **群临时会话**（`tests/test_temp_session.py`，18 条）：`sender.group_id` 来源群解析、
+  好友私聊不被误判、出站带群号、内存缺失时回退消息库、流名改写、提示词注入与同轮去重、
+  好友/非好友两种文案、昵称向来源群补查与缓存、查询失败退回 QQ 号，
+  以及「临时会话不被群消息确认误判」与「真群消息的序号校验仍生效」；
 - **JSON 卡片**（`tests/test_json_card.py`，18 条）：SDK 包装、dict/字符串两种载荷、
   顶层 `json` 段、签名等字段原样保留、11 种无效卡片全部抛 `ValueError`、
   与文本混发时顺序不变；
@@ -227,26 +289,30 @@ uv run ruff check .
   跨会话转发走 Host API 且底层 `call_action` 不再被调用、通知黑名单命中五种参与者字段、
   私聊 poke 回声按 `sender_id` 丢弃。
 
-真实宿主端到端（MaiBot v1.4.8 / SDK 2.16 / aiohttp 3.14）：模拟客户端连入容器内监听，
+真实宿主端到端（MaiBot v1.4.9 / SDK 2.23 / aiohttp 3.14）：模拟客户端连入容器内监听，
 依次触发 `get_version_info` → `get_login_info` → `get_group_info`，随后推送的群消息在
 `mai_messages` 中落库（`platform=qq`），证明「SnowLuma → 适配器 → MaiBot」整条链路可用。
 
-## 8. 已知限制
+群临时会话另做过真机验证（两账号实发）：入站来源群正确回填、出站走临时会话通道送达、
+聊天流显示 `[临时]群名片（来自群名）`，且单条消息只回复一次、无重发。
+
+## 9. 已知限制
 
 - 仅支持 WebSocket，不支持 OneBot HTTP 上报；
 - 单账号；多 QQ 号需要多个 MaiBot 实例或后续做连接隔离；
 - TLS 需由反向代理终止，插件自身不监听 `wss://`；
 - 只提供反向 WS 服务端：上游的正向 WS 客户端已移除，旧 `[client]` 配置段不再生效
   （升级时仅迁移其中的 `client_type`，其余连接参数丢弃）。
+- **临时会话不能主动发起**，且受 7 天窗口与非好友限制（详见 [§6.3](#63-限制)）。
 - **不做断线历史补录**。当前 MaiBot 的入站链路没有「只存库、不触发回复」的语义：
   `host.route_message` → `PlatformIOManager.accept_inbound` 之后会无条件投递到
   `chat_bot.receive_message`，最终进入 Maisaka 的 `preprocess()` 决策流程。因此把断线期间的
   旧消息重放进普通入站流程，会让机器人对几小时前的消息发起回复。在 Host 提供专门的
   「历史归档」入站语义之前，本项目不实现自动补录（详见上游 issue #27 的同类讨论）。
 
-## 9. 出站扩展能力
+## 10. 出站扩展能力
 
-### JSON / 小程序卡片
+### 10.1 JSON / 小程序卡片
 
 支持通过 SDK 的 `ctx.send.custom("json", ...)` 发送 QQ 小程序卡片（对齐上游 issue #26）。
 
@@ -277,15 +343,18 @@ await self.ctx.send.custom("json", json.dumps(card, ensure_ascii=False), stream_
 
 卡片可与文本混发，顺序保持不变（例如先发卡片、再发文字感想）。
 
-## 10. 上游业务能力（沿用）
-
-### 群消息发送确认
+### 10.2 群消息发送确认
 
 连接 SnowLuma 时，群消息及合并转发在动作返回后还会查询对应消息，只有消息 ID、目标群和
 正数群消息序号均匹配，才向 MaiBot 报告发送成功。本地合成记录（序号为 0）、仅受理的异步
 动作或查询失败会报告失败；“投递未确认”表示尚无真实群消息回执，适配器不会自动重发。
 
-### 小表情 token（推荐）
+🔴 **临时会话的 `send_msg` 也带 `group_id`，但它是私聊，没有群序号可验**。若按「带 `group_id`
+就是群消息」判定，会去 `get_msg` 索取 `message_seq` 而必然失败，结果是**消息已经送达却报失败**，
+上层模型据此重发，对方收到重复内容。本项目按 `message_type` 区分：`private` 跳过群序号校验，
+真群消息的校验保持不变（有测试锁住两侧行为）。
+
+### 10.3 小表情 token（推荐）
 
 `[plugin].enable_text_face_token = true`（默认开启）。发送文本里的 `[小表情#187]` 会转换为
 QQ 原生小表情，混排、多个 token、群聊/私聊/合并转发都生效；token 由 `emoticon-vision`
@@ -295,7 +364,7 @@ QQ 原生小表情，混排、多个 token、群聊/私聊/合并转发都生效
 `[小表情#]`（空 ID）一律保留原文。入站锚点 `[小表情·幽灵#187]` 带名字，**不会**被这条规则
 误转，因此模型引用消息原文时安全。
 
-### 表情名兜底（`[汗]` 这类旧写法）
+### 10.4 表情名兜底（`[汗]` 这类旧写法）
 
 `[plugin].enable_text_face_name_token = true`（默认开启，与 token 开关独立）。
 模型有时会按旧式 QQ 习惯写 `[汗]`、`[吃瓜]`，不再写成 `[小表情#ID]`；开启后这些名字会查表情表
@@ -304,22 +373,23 @@ QQ 原生小表情，混排、多个 token、群聊/私聊/合并转发都生效
 只有**表情表里真实存在**的名字才转换：`[图片]`、`[注]`、`[表情包]`、`[汗汗]` 一律保持原文，
 不会误吃正常方括号文本。入站锚点 `[小表情·幽灵#187]` 与 token 写法不受影响。
 
-### 文本转 QQ 表情（`/表情名`）
+### 10.5 文本转 QQ 表情（`/表情名`）
 
 `[plugin].enable_text_face_conversion = true`（默认关闭，与上面的 token 独立）。
 发送时 `/捂脸 /捂脸 /捂脸` 或 `/捂脸/捂脸` 会转换为对应 QQ 原生表情；名称必须完整匹配，
 `/捂脸不存在` 不会被部分转换。⚠️ QQ 的表情名存在重名（如 `发呆` 同时对应 3 和 453），
 名字写法只能命中其中一个，需要精确指定时用 `[小表情#453]`。
 
-### 私聊不出 @
+### 10.6 私聊不出 @
 
 QQ 拒收私聊消息里的 `at` 元素（`message element "at" cannot be sent in a private chat`），
 整条消息会发送失败。适配器在私聊出站时剥离 `at` 段、保留正文并记一条 warning；
 群聊行为不变。起因是模型给 `reply` 工具带了 `attach_at` 参数。
 
 开关 `[plugin].enable_private_at_strip`（默认开启）；关掉就回到「at 原样下发」的旧行为。
+临时会话同属私聊，同样适用此规则。
 
-### 去掉结尾句号/冒号
+### 10.7 去掉结尾句号/冒号
 
 `[plugin].enable_trailing_punctuation_strip = true`（默认开启）。聊天里气泡末尾的 `。`、`：` 太像书面语，
 发送前直接删掉：
@@ -332,7 +402,7 @@ QQ 拒收私聊消息里的 `at` 元素（`message element "at" cannot be sent i
 只处理整条消息**最后一个文本段**、且结尾**只有一个** `。` / `：` 的情况；
 万一删成空串会保留原文，不会发出空消息。末尾跟表情时（`好的。[小表情#271]`），文本段同样清理。
 
-### 盘古之白（中英之间加空格）
+### 10.8 盘古之白（中英之间加空格）
 
 `[plugin].enable_pangu_spacing = true`（默认开启）。发送前在中文与英文字母／数字之间补一个空格：
 `这是Flash吧` → `这是 Flash 吧`、`输出68元` → `输出 68 元`。
@@ -344,13 +414,13 @@ QQ 拒收私聊消息里的 `at` 元素（`message element "at" cannot be sent i
 
 ⚠️ 改的是「实际发出的文本」，MaiBot 历史里存的仍是模型原文（不带空格）。
 
-### 文本转 @
+### 10.9 文本转 @
 
 「插件设置」开启「启用文本转@」（默认关闭），对应 `[plugin].enable_text_at_conversion = true`。
 群聊发送文本中的 `@QQ号`、`@群名片`、`@昵称` 必须完整、唯一匹配当前群成员才转换为实际 @；
 未知名称、重名、邮箱及查询失败时保持原样，不自动转换 @全体成员。
 
-### 其他插件调用 API
+### 10.10 其他插件调用 API
 
 通过 SDK 的 `ctx.api.call` 调用，两种前缀均使用 `version="1"`：
 
@@ -371,7 +441,7 @@ data = await self.ctx.api.call(
 )
 ```
 
-### 能力差异参考
+### 10.11 能力差异参考
 
 | 维度 | napcat 画像 | snowluma 画像 |
 | --- | --- | --- |
