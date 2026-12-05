@@ -109,6 +109,20 @@ class QQNoticeConfig(PluginConfigBase):
         label="传递群名片变更", description="是否传递群名片变更通知。", order=13,
         label_en="Route group card changes", label_ja="グループカード変更を転送",
     )
+    enable_friend_request: bool = _notice_field(
+        label="传递好友申请",
+        description="是否传递好友申请（request.friend）通知。",
+        order=15,
+        label_en="Route friend requests",
+        label_ja="友達申請を転送",
+    )
+    enable_group_request: bool = _notice_field(
+        label="传递入群申请",
+        description="是否传递入群申请 / 群邀请（request.group）通知。",
+        order=16,
+        label_en="Route group join requests",
+        label_ja="グループ参加申請を転送",
+    )
     forward_input_status: bool = Field(
         default=False, description="是否转发对方正在输入状态。",
         json_schema_extra={

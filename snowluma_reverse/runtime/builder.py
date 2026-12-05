@@ -7,6 +7,7 @@ from typing import Any, Awaitable, Callable, Coroutine
 
 from ..protocol.inbound import QQInboundCodec
 from ..protocol.notice import QQNoticeCodec
+from ..protocol.request import QQRequestCodec
 from ..protocol.outbound import QQOutboundCodec
 from ..config import QQPluginSettings
 from ..filters import QQNoticeFilter, QQRegexFilter
@@ -82,6 +83,7 @@ class QQRuntimeBuilder:
             self._logger.info(f"禁言状态存储路径: {ban_state_path}")
         inbound_codec = QQInboundCodec(self._logger, query_service, profile_state, load_settings)
         notice_codec = QQNoticeCodec(self._logger, query_service)
+        request_codec = QQRequestCodec(self._logger, query_service)
         runtime_state = QQRuntimeStateManager(
             gateway_capability=self._gateway_capability,
             logger=self._logger,
@@ -119,6 +121,7 @@ class QQRuntimeBuilder:
             inbound_codec=inbound_codec,
             notice_codec=notice_codec,
             notice_filter=notice_filter,
+            request_codec=request_codec,
             official_bot_guard=official_bot_guard,
             outbound_codec=outbound_codec,
             query_service=query_service,

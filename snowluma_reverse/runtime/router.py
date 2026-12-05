@@ -67,6 +67,7 @@ class QQEventRouter:
             return
         runtime.official_bot_guard.clear_cache()
         runtime.notice_codec.clear_cache()
+        runtime.request_codec.clear_cache()
         runtime.inbound_codec.clear_cache()
 
     async def handle_transport_payload(self, payload: QQPayloadDict) -> None:
@@ -81,6 +82,9 @@ class QQEventRouter:
             return
         if post_type == "notice":
             await self.handle_notice_event(payload)
+            return
+        if post_type == "request":
+            await self.handle_request_event(payload)
             return
         if post_type == "meta_event":
             await self.handle_meta_event(payload)
@@ -226,6 +230,72 @@ class QQEventRouter:
         )
         if not accepted:
             self._logger.debug(f"Host 丢弃了 通知事件: {external_message_id or dedupe_key or '无消息 ID'}")
+
+    async def handle_request_event(self, payload: QQPayloadDict) -> None:
+        """处理 对端 ``request`` 事件（好友申请 / 入群申请）并注入 Host。
+
+        申请与通知是 OneBot 的两条独立通道：这里不做 ``notice_type`` 白名单校验，
+        改由 ``is_request_event_allowed`` 按 ``request_type`` 判断，其余流程与通知一致。
+
+        Args:
+            payload: 对端推送的原始申请事件。
+        """
+        runtime = self._require_runtime()
+        settings = self._load_settings()
+
+        request_type = str(payload.get("request_type") or "").strip()
+        if request_type not in {"friend", "group"}:
+            self._logger.debug(f"未知申请事件，已跳过: request_type={request_type or '<空>'}")
+            return
+
+        self_id = str(payload.get("self_id") or "").strip()
+        await self.route_request_payload(payload, self_id, settings.server.connection_id)
+
+    async def route_request_payload(
+        self,
+        payload: QQPayloadDict,
+        self_id: str,
+        connection_id: str,
+    ) -> None:
+        """将单条申请载荷转换并注入 Host。
+
+        Args:
+            payload: OneBot 申请载荷。
+            self_id: 当前机器人账号 ID。
+            connection_id: 当前连接标识。
+        """
+        runtime = self._require_runtime()
+        settings = self._load_settings()
+
+        request_type = str(payload.get("request_type") or "").strip()
+        sub_type = str(payload.get("sub_type") or "").strip()
+        if not runtime.notice_filter.is_request_event_allowed(
+            request_type,
+            settings.notice,
+            payload,
+            settings.filters,
+        ):
+            self._logger.debug(
+                f"申请事件被过滤丢弃: {request_type}.{sub_type or '<空>'}（未启用或涉及黑名单用户）"
+            )
+            return
+
+        message_dict = await runtime.request_codec.build_request_message_dict(payload)
+        if message_dict is None:
+            return
+
+        message_dict["account_id"] = self_id
+        message_dict["scope"] = connection_id or None
+        external_message_id = str(payload.get("message_id") or "").strip()
+        dedupe_key = runtime.request_codec.build_request_dedupe_key(payload) or ""
+        accepted = await self._gateway_capability.route_message(
+            gateway_name=self._gateway_name,
+            message=message_dict,
+            external_message_id=external_message_id,
+            dedupe_key=dedupe_key,
+        )
+        if not accepted:
+            self._logger.debug(f"Host 丢弃了 申请事件: {external_message_id or dedupe_key or '无消息 ID'}")
 
     async def emit_natural_lift_notice(self, payload: QQPayloadDict) -> None:
         """注入一条由适配器合成的自然解除禁言通知。

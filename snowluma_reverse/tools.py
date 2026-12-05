@@ -1274,4 +1274,113 @@ class QQLlmToolsMixin:
             "image_bytes": len(png),
         }
 
+    @Tool(
+        "approve_request",
+        platforms="qq",
+        description=(
+            "审批一条好友申请或入群申请。flag 必须取自上下文中申请事件给出的值"
+            "（additional_config.napcat_request_flag），不能凭 QQ 号构造。"
+            "⚠️ 本号不一定有审批权限：返回 success=false 且 error 含 "
+            "权限/无权限/not permitted 时，审批并未生效，回复里必须如实说明，"
+            "严禁说「已通过」「已经加上了」或任何暗示操作成功的说法。"
+        ),
+        parameters=[
+            ToolParameterInfo(
+                name="flag",
+                param_type=ToolParamType.STRING,
+                description="申请事件原样带回的 flag，不可自行构造。",
+                required=True,
+            ),
+            ToolParameterInfo(
+                name="approve",
+                param_type=ToolParamType.BOOLEAN,
+                description="true 表示通过，false 表示拒绝。",
+                required=True,
+            ),
+            ToolParameterInfo(
+                name="request_type",
+                param_type=ToolParamType.STRING,
+                description="申请类型：friend（好友申请）或 group（入群申请）。默认 friend。",
+                required=False,
+            ),
+            ToolParameterInfo(
+                name="sub_type",
+                param_type=ToolParamType.STRING,
+                description="入群申请的 sub_type（add / invite），好友申请无需填写。",
+                required=False,
+            ),
+            ToolParameterInfo(
+                name="reason",
+                param_type=ToolParamType.STRING,
+                description="拒绝理由，仅入群申请支持。留空则不附带。",
+                required=False,
+            ),
+        ],
+        enabled=False,
+        visibility="visible",
+    )
+    async def tool_approve_request(
+        self,
+        flag: Any = "",
+        approve: Any = True,
+        request_type: Any = "friend",
+        sub_type: Any = "",
+        reason: Any = "",
+        **kwargs: Any,
+    ) -> Dict[str, Any]:
+        """审批好友申请 / 入群申请。"""
+        del kwargs
+
+        normalized_flag = str(flag or "").strip()
+        if not normalized_flag:
+            return {
+                "success": False,
+                "error": "缺少 flag：审批必须使用申请事件原样带回的 flag，不能凭 QQ 号构造。",
+            }
+
+        normalized_type = str(request_type or "friend").strip().lower()
+        if normalized_type not in {"friend", "group"}:
+            return {"success": False, "error": f"未知申请类型: {normalized_type}"}
+
+        approved = bool(approve)
+        bundle = self._require_runtime_bundle()
+
+        if normalized_type == "friend":
+            action_name = "set_friend_add_request"
+            action_params: Dict[str, Any] = {"flag": normalized_flag, "approve": approved}
+        else:
+            action_name = "set_group_add_request"
+            action_params = {
+                "flag": normalized_flag,
+                # 缺省按 add 处理：这是唯一需要审批语义的入群分支。
+                "sub_type": str(sub_type or "add").strip() or "add",
+                "approve": approved,
+            }
+            normalized_reason = str(reason or "").strip()
+            if normalized_reason:
+                action_params["reason"] = normalized_reason
+
+        try:
+            response = await bundle.action_service.call_action(action_name, action_params)
+        except Exception as exc:  # noqa: BLE001
+            return {"success": False, "error": str(exc), "action": action_name}
+
+        # 对端信封：只有 retcode == 0 算真成功，HTTP 200 也可能业务失败。
+        if not isinstance(response, Mapping):
+            return {"success": False, "error": f"对端返回非预期结构: {response}", "action": action_name}
+        retcode = response.get("retcode")
+        if retcode not in (0, None):
+            error_text = str(response.get("message") or response.get("wording") or f"retcode={retcode}")
+            return {"success": False, "error": error_text, "action": action_name, "response": dict(response)}
+
+        action_text = "已通过" if approved else "已拒绝"
+        subject = "好友申请" if normalized_type == "friend" else "入群申请"
+        self.ctx.logger.info(f"{action_text}{subject}: flag={normalized_flag}")
+        return {
+            "success": True,
+            "content": f"{action_text}{subject}。",
+            "action": action_name,
+            "approve": approved,
+        }
+
 

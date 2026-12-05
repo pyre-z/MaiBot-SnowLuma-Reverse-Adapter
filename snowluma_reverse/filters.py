@@ -132,6 +132,12 @@ class QQNoticeFilter:
         "bot_offline": "enabled",
     }
 
+    # request 类事件按 request_type 分流，与 notice 的开关分开维护。
+    _REQUEST_TYPE_FIELDS = {
+        "friend": "enable_friend_request",
+        "group": "enable_group_request",
+    }
+
     def __init__(self, logger: Any) -> None:
         """初始化通知事件过滤器。
 
@@ -166,6 +172,42 @@ class QQNoticeFilter:
         """
         if not self._is_notice_type_enabled(notice_type, sub_type, notice_config):
             return False
+        if payload is not None and filter_config is not None:
+            if self._notice_hits_blacklist(payload, filter_config):
+                return False
+        return True
+
+    def is_request_event_allowed(
+        self,
+        request_type: str,
+        notice_config: QQNoticeConfig,
+        payload: Any = None,
+        filter_config: Any = None,
+    ) -> bool:
+        """判断指定 request 类事件（好友申请 / 入群申请）是否允许注入 Host。
+
+        request 与 notice 是两条不同的 OneBot 事件通道，开关也分开维护：
+        notice 走 ``enable_*`` 的 notice 字段，request 只看 ``request_type``。
+
+        Args:
+            request_type: ``friend`` 或 ``group``。
+            notice_config: 当前生效的通知事件配置。
+            payload: 原始 request 载荷；为 ``None`` 时跳过黑名单检查。
+            filter_config: 当前生效的消息过滤配置；含 ``ban_user_id`` 黑名单。
+
+        Returns:
+            bool: 若该申请允许继续进入 Host，则返回 ``True``。
+        """
+        if not notice_config.enabled:
+            return False
+
+        field_name = self._REQUEST_TYPE_FIELDS.get(request_type)
+        if field_name is None:
+            # 未识别的 request_type（未来新增类型）默认不传递
+            return False
+        if not bool(getattr(notice_config, field_name)):
+            return False
+
         if payload is not None and filter_config is not None:
             if self._notice_hits_blacklist(payload, filter_config):
                 return False
