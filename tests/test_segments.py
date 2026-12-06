@@ -168,6 +168,55 @@ def test_face_token_converts_known_numeric_id():
     ]
 
 
+def test_face_anchor_converts_known_id():
+    """入站锚点带名字，模型引用上下文时会原样抄回来，出站必须也认。"""
+    encoder = QQOutboundSegmentEncoder(enable_text_face_token=lambda: True)
+    assert encoder.convert_segments(
+        [{"type": "text", "data": "白脸红脸那俩[小表情·对的对的#478][小表情·不对不对#479]"}]
+    ) == [
+        {"type": "text", "data": {"text": "白脸红脸那俩"}},
+        {"type": "face", "data": {"id": "478"}},
+        {"type": "face", "data": {"id": "479"}},
+    ]
+
+
+def test_face_anchor_converts_one_with_vision_description():
+    """emoticon-vision 会把锚点替换成「名字：描述|情绪#ID」，这种也要认。"""
+    encoder = QQOutboundSegmentEncoder(enable_text_face_token=lambda: True)
+    assert encoder.convert_segments(
+        [{"type": "text", "data": "带描述[小表情·对的对的：黄色圆脸眼神向上斜看|赞同|认同#478]"}]
+    ) == [
+        {"type": "text", "data": {"text": "带描述"}},
+        {"type": "face", "data": {"id": "478"}},
+    ]
+
+
+def test_face_anchor_keeps_unknown_id_as_text():
+    """ID 不在表情表里就保持原文：宁可露出锚点，也不能把乱码当表情发出去。"""
+    encoder = QQOutboundSegmentEncoder(enable_text_face_token=lambda: True)
+    raw = "[小表情·未知表情#99999]"
+    assert encoder.convert_segments([{"type": "text", "data": raw}]) == [
+        {"type": "text", "data": {"text": raw}}
+    ]
+
+
+def test_face_anchor_keeps_non_numeric_id_as_text():
+    encoder = QQOutboundSegmentEncoder(enable_text_face_token=lambda: True)
+    raw = "[小表情·乱码#abc]"
+    assert encoder.convert_segments([{"type": "text", "data": raw}]) == [
+        {"type": "text", "data": {"text": raw}}
+    ]
+
+
+def test_face_anchor_switch_off_keeps_text():
+    """开关关闭时锚点必须原样保留，不能绕开 enable_text_face_token。"""
+    encoder = QQOutboundSegmentEncoder(enable_text_face_token=lambda: False)
+    raw = "[小表情·对的对的#478]"
+    assert encoder.convert_segments([{"type": "text", "data": raw}]) == [
+        {"type": "text", "data": {"text": raw}}
+    ]
+
+
 def test_face_token_keeps_unknown_and_symbolic_ids():
     encoder = QQOutboundSegmentEncoder(enable_text_face_token=lambda: True)
     raw = "[小表情#99999][小表情#☀][小表情#][小表情#abc]"
@@ -183,11 +232,12 @@ def test_face_token_switch_off_keeps_text():
     ]
 
 
-def test_face_token_ignores_inbound_anchor():
+def test_face_token_converts_inbound_anchor():
+    """旧设计让锚点保持原文，但模型引用上下文时就是抄锚点，结果发出去只是内部字符串。"""
     encoder = QQOutboundSegmentEncoder(enable_text_face_token=lambda: True)
     raw = "[小表情·幽灵#187]"
     assert encoder.convert_segments([{"type": "text", "data": raw}]) == [
-        {"type": "text", "data": {"text": raw}}
+        {"type": "face", "data": {"id": "187"}}
     ]
 
 
@@ -234,14 +284,14 @@ def test_face_name_token_switch_off_keeps_text():
     ]
 
 
-def test_face_name_token_ignores_anchor_and_id_token():
+def test_face_name_token_and_anchor_both_convert():
     encoder = QQOutboundSegmentEncoder(
         enable_text_face_token=lambda: True,
         enable_text_face_name_token=lambda: True,
     )
     raw = "[小表情·幽灵#187][小表情#187]"
     assert encoder.convert_segments([{"type": "text", "data": raw}]) == [
-        {"type": "text", "data": {"text": "[小表情·幽灵#187]"}},
+        {"type": "face", "data": {"id": "187"}},
         {"type": "face", "data": {"id": "187"}},
     ]
 
@@ -325,6 +375,8 @@ def test_pangu_spacing_protects_tokens_urls_and_code():
 
     unchanged = [
         "[小表情#271]吃瓜中",
+        "[小表情·对的对的#478]",
+        "[小表情·对的对的：黄色圆脸眼神向上斜看|赞同|认同#478]",
         "看这个https://bot.example.com/onebot/v11/ws就行了",
         "用/捂脸试试",
         "代码`x=1`和`中文`混排",

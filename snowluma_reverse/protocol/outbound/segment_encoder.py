@@ -25,9 +25,16 @@ QQ_TEXT_FACE_PATTERN = re.compile(
     + r")(?!\w)"
 )
 
-# 出站小表情 token：``[小表情#187]``。与入站锚点 ``[小表情·幽灵#187]`` 严格区分，
-# 因此模型引用消息原文时不会被误转成真表情。
+# 出站小表情 token：``[小表情#187]``。入站锚点 ``[小表情·幽灵#187]`` 带名字，
+# 由下面的 QQ_FACE_ANCHOR_PATTERN 单独处理。
 QQ_FACE_TOKEN_PATTERN = re.compile(r"\[小表情#([^\]\n]{1,16})\]")
+
+# 出站锚点兜底：``[小表情·幽灵#187]``。入站渲染用这个带名字的写法，模型引用
+# 别人刚发的表情时会把锚点原样抄回来——不认它就等于模型想发表情却只发出一串
+# 内部字符串。只在 ``#ID`` 通过表情表校验时才转，避免把乱码当成表情发出去。
+# 名字段允许带 emoticon-vision 追加的视觉描述（``·幽灵：白色小幽灵|发呆``），
+# 因此只要求出现 ``#数字`` 结尾，不校验名字与 ID 是否匹配。
+QQ_FACE_ANCHOR_PATTERN = re.compile(r"\[小表情·[^\[\]\n]{1,60}#(\d{1,6})\]")
 
 # 出站表情名兜底：模型常把 QQ 内置表情写成 ``[汗]``、``[吃瓜]`` 这类旧式中文写法，
 # 而 token 约定只认 ``[小表情#ID]``。这里只匹配表情表里真实存在的名字（最长优先），
@@ -207,6 +214,13 @@ class QQOutboundSegmentEncoder:
             for match in QQ_FACE_TOKEN_PATTERN.finditer(text_value):
                 face_id = match.group(1).strip()
                 if not face_id.isdecimal() or face_id not in QQ_FACE_DESCRIPTIONS:
+                    continue
+                matches.append((match.start(), match.end(), face_id))
+            # 入站锚点 ``[小表情·幽灵#187]`` 是模型最容易抄错的写法：它就在上下文里，
+            # 比工具教的 ``[小表情#187]`` 更顺手。这里同样要求 ID 在表情表内才转。
+            for match in QQ_FACE_ANCHOR_PATTERN.finditer(text_value):
+                face_id = match.group(1).strip()
+                if face_id not in QQ_FACE_DESCRIPTIONS:
                     continue
                 matches.append((match.start(), match.end(), face_id))
         if self._flag_enabled(self._enable_text_face_name_token):
