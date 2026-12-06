@@ -80,6 +80,64 @@ async def test_description_mode_marks_unknown_face(logger):
 
 
 @pytest.mark.asyncio
+async def test_file_segment_keeps_structure_for_attachment_ingest(codec):
+    """文件段必须保留 file_id：宿主只对 FileComponent 登记附件，拍平成文本会丢文件。"""
+    converted, _ = await codec.convert_segments(
+        {
+            "message": [
+                {
+                    "type": "file",
+                    "data": {
+                        "file": "说明书.md",
+                        "name": "说明书.md",
+                        "file_id": "/abc123",
+                        "file_size": 6910,
+                        "url": "https://example.invalid/f",
+                        "file_hash": "md5x",
+                    },
+                }
+            ]
+        },
+        "1",
+    )
+    assert converted == [
+        {
+            "type": "file",
+            "data": {
+                "file": "说明书.md",
+                "name": "说明书.md",
+                "file_id": "/abc123",
+                "size": "6910",
+                "file_size": "6910",
+                "url": "https://example.invalid/f",
+                "file_hash": "md5x",
+            },
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_file_segment_without_file_id_stays_text(codec):
+    """缺少 file_id 时无法回源，保持可读文本降级，且正文仍带文件名。"""
+    converted, _ = await codec.convert_segments(
+        {"message": [{"type": "file", "data": {"name": "无标识.txt", "size": 4}}]}, "1"
+    )
+    assert converted == [{"type": "text", "data": "[文件: 无标识.txt，4]"}]
+
+
+@pytest.mark.asyncio
+async def test_file_segment_plain_text_matches_host_format(codec):
+    """结构化文件段的正文格式必须与宿主 FileComponent.to_plain_text() 一致。
+
+    宿主登记附件后会用该文本做替换；格式不同会残留一行重复文件名。
+    """
+    raw, _ = await codec.convert_segments(
+        {"message": [{"type": "file", "data": {"name": "说明书.md", "file_id": "/a", "size": 6910}}]}, "1"
+    )
+    assert codec.build_plain_text(raw) == "[文件] 说明书.md，大小: 6910"
+
+
+@pytest.mark.asyncio
 async def test_emoji_mode_prefers_unicode_emoji(logger):
     from snowluma_reverse.data.faces import QQ_FACE_EMOJIS
 

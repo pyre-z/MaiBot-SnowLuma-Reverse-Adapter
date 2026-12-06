@@ -235,7 +235,7 @@ class QQInboundSegmentsMixin(QQInboundCardMixin, QQInboundTextMixin):
                 continue
 
             if segment_type == "file":
-                converted_segments.append(self._build_file_text_segment(segment_data))
+                converted_segments.append(self._build_file_segment(segment_data))
                 continue
 
             if segment_type == "flash_file":
@@ -436,11 +436,41 @@ class QQInboundSegmentsMixin(QQInboundCardMixin, QQInboundTextMixin):
         url = str(segment_data.get("url") or "").strip()
         return self._build_text_segment(f"[视频: {name}{' ' + url if url else ''}]")
 
-    def _build_file_text_segment(self, segment_data: Mapping[str, Any]) -> QQSegment:
-        """Render file name and size without implicitly downloading the file."""
-        name = str(segment_data.get("name") or segment_data.get("file") or "未知文件")
+    def _build_file_segment(self, segment_data: Mapping[str, Any]) -> QQSegment:
+        """构造结构化文件消息段。
+
+        Host 侧的附件登记只认 ``FileComponent``，纯文本段会被直接跳过，
+        因此这里必须保留 ``file_id`` 等定位字段，否则宿主拿不到文件。
+
+        Args:
+            segment_data: OneBot ``file`` 段的 ``data`` 字典。
+
+        Returns:
+            QQSegment: Host 侧 ``file`` 消息段；缺少文件标识时降级为纯文本。
+        """
+        name = str(segment_data.get("name") or segment_data.get("file_name") or segment_data.get("file") or "").strip()
         size = str(segment_data.get("size") or segment_data.get("file_size") or "").strip()
-        return self._build_text_segment(f"[文件: {name}{'，' + size if size else ''}]")
+        file_id = str(segment_data.get("file_id") or segment_data.get("id") or "").strip()
+        url = str(segment_data.get("url") or "").strip()
+
+        if not file_id:
+            # 没有 file_id 就无法回源解析，保留原有可读文本，避免丢掉文件名。
+            return self._build_text_segment(f"[文件: {name or '未知文件'}{'，' + size if size else ''}]")
+
+        data: Dict[str, Any] = {
+            "file": name,
+            "name": name,
+            "file_id": file_id,
+        }
+        if size:
+            data["size"] = size
+            data["file_size"] = size
+        if url:
+            data["url"] = url
+        file_hash = str(segment_data.get("file_hash") or segment_data.get("md5") or "").strip()
+        if file_hash:
+            data["file_hash"] = file_hash
+        return {"type": "file", "data": data}
 
     def _resolve_face_text(self, face_id: str) -> str:
         """按配置的表情解析模式返回表情文本。

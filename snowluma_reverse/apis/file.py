@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Mapping, Optional
 
 from maibot_sdk import API
 
@@ -11,6 +11,63 @@ from .support import QQApiParamsInput, QQApiSupportMixin
 
 class QQFileApiMixin(QQApiSupportMixin):
     """QQ 文件、媒体与流式相关 API。"""
+
+    @API(
+        "adapter.files.resolve",
+        description="解析入站文件段的下载地址（Host 附件登记使用）",
+        version="1",
+        public=True,
+    )
+    async def api_resolve_file(self, source: Any = None) -> Dict[str, Any]:
+        """为 Host 附件服务解析文件的下载地址。
+
+        Host 侧的 ``FileService.resolve_url`` 会按入站时登记的 ``source``
+        回调本 API；``source`` 由宿主从已校验的驱动签名拼装，包含
+        ``group_id`` / ``user_id`` / ``file_id`` / ``busid`` 等定位信息。
+
+        Args:
+            source: 宿主传入的文件来源字典。
+
+        Returns:
+            Dict[str, Any]: ``{"url": 下载直链}``。
+        """
+        if not isinstance(source, Mapping):
+            raise ValueError("source 必须是字典")
+
+        file_id = str(source.get("file_id") or "").strip()
+        if not file_id:
+            raise ValueError("source 缺少 file_id")
+
+        group_id = str(source.get("group_id") or "").strip()
+        user_id = str(source.get("user_id") or "").strip()
+        busid = source.get("busid")
+        file_hash = str(source.get("file_hash") or "").strip()
+        query_service = self._require_query_service()
+
+        if group_id:
+            params: Dict[str, Any] = {"group_id": self._coerce_int(group_id, "group_id", "整数"), "file_id": file_id}
+            # busid 缺省为 0，不能原样下发：对端把「合法非负整数」当真实值用，
+            # 只有明确大于 0 时才传，其余交给对端的规范默认值。
+            normalized_busid = self._coerce_int(busid, "busid", "非负整数") if busid not in (None, "") else 0
+            if normalized_busid > 0:
+                params["busid"] = normalized_busid
+            data = await query_service.call_action_data("get_group_file_url", params)
+        else:
+            private_params: Dict[str, Any] = {"file_id": file_id}
+            if user_id:
+                private_params["user_id"] = self._coerce_int(user_id, "user_id", "整数")
+            if file_hash:
+                private_params["file_hash"] = file_hash
+            data = await query_service.call_action_data("get_private_file_url", private_params)
+
+        url = ""
+        if isinstance(data, Mapping):
+            url = str(data.get("url") or "").strip()
+        elif isinstance(data, str):
+            url = data.strip()
+        if not url:
+            raise RuntimeError("对端没有返回文件下载地址")
+        return {"url": url}
 
     @API("adapter.napcat.file.get_record", description="获取语音文件详情", version="1", public=True)
     async def api_get_record(

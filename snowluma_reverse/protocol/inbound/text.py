@@ -44,6 +44,16 @@ class QQInboundTextMixin:
                 plain_text_parts.append("[forward]")
             elif item_type in {"image", "emoji", "voice"}:
                 plain_text_parts.append(f"[{item_type}]")
+            elif item_type == "file" and isinstance(item_data, Mapping):
+                # 结构化文件段也要进纯文本，否则消息正文里看不到文件名。
+                # 格式与宿主 FileComponent.to_plain_text() 保持一致：宿主登记附件后会
+                # 用它做文本替换，格式不同会残留一行重复文件名（不会报错，只是脏）。
+                file_name = str(item_data.get("name") or item_data.get("file") or "").strip()
+                file_size = str(item_data.get("size") or item_data.get("file_size") or "").strip()
+                parts = [file_name] if file_name else []
+                if file_size:
+                    parts.append(f"大小: {file_size}")
+                plain_text_parts.append(f"[文件] {'，'.join(parts)}" if parts else "[文件]")
 
         plain_text = "".join(part for part in plain_text_parts if part).strip()
         return plain_text or "[unsupported]"
