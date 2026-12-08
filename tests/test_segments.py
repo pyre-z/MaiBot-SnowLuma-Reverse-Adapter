@@ -191,44 +191,68 @@ def test_face_anchor_converts_one_with_vision_description():
     ]
 
 
-def test_face_anchor_keeps_unknown_id_as_text():
-    """ID 不在表情表里就保持原文：宁可露出锚点，也不能把乱码当表情发出去。"""
+def test_face_anchor_drops_unknown_id():
+    """ID 不在表情表里就整段删掉：露出锚点比少一个表情难看得多。"""
     encoder = QQOutboundSegmentEncoder(enable_text_face_token=lambda: True)
-    raw = "[小表情·未知表情#99999]"
-    assert encoder.convert_segments([{"type": "text", "data": raw}]) == [
-        {"type": "text", "data": {"text": raw}}
+    assert encoder.convert_segments(
+        [{"type": "text", "data": "前面[小表情·未知表情#99999]后面"}]
+    ) == [{"type": "text", "data": {"text": "前面后面"}}]
+
+
+def test_face_anchor_drops_non_numeric_id():
+    encoder = QQOutboundSegmentEncoder(enable_text_face_token=lambda: True)
+    assert encoder.convert_segments([{"type": "text", "data": "乱码[小表情·乱码#abc]尾巴"}]) == [
+        {"type": "text", "data": {"text": "乱码尾巴"}}
     ]
 
 
-def test_face_anchor_keeps_non_numeric_id_as_text():
-    encoder = QQOutboundSegmentEncoder(enable_text_face_token=lambda: True)
-    raw = "[小表情·乱码#abc]"
-    assert encoder.convert_segments([{"type": "text", "data": raw}]) == [
-        {"type": "text", "data": {"text": raw}}
-    ]
-
-
-def test_face_anchor_switch_off_keeps_text():
-    """开关关闭时锚点必须原样保留，不能绕开 enable_text_face_token。"""
+def test_face_anchor_switch_off_drops_marker():
+    """开关关闭时不转表情，但也不能把内部标记发给对方。"""
     encoder = QQOutboundSegmentEncoder(enable_text_face_token=lambda: False)
-    raw = "[小表情·对的对的#478]"
-    assert encoder.convert_segments([{"type": "text", "data": raw}]) == [
-        {"type": "text", "data": {"text": raw}}
+    assert encoder.convert_segments([{"type": "text", "data": "好[小表情·对的对的#478]"}]) == [
+        {"type": "text", "data": {"text": "好"}}
     ]
 
 
-def test_face_token_keeps_unknown_and_symbolic_ids():
+def test_face_token_keeps_known_and_drops_unconvertible():
+    """同一串里能转的照转，转不了的（表外/符号/空/非数字）静默删除。"""
     encoder = QQOutboundSegmentEncoder(enable_text_face_token=lambda: True)
-    raw = "[小表情#99999][小表情#☀][小表情#][小表情#abc]"
-    assert encoder.convert_segments([{"type": "text", "data": raw}]) == [
-        {"type": "text", "data": {"text": raw}}
+    assert encoder.convert_segments(
+        [{"type": "text", "data": "甲[小表情#99999]乙[小表情#☀]丙[小表情#]丁[小表情#abc]戊[小表情#187]"}]
+    ) == [
+        {"type": "text", "data": {"text": "甲乙丙丁戊"}},
+        {"type": "face", "data": {"id": "187"}},
     ]
 
 
-def test_face_token_switch_off_keeps_text():
+def test_face_token_switch_off_drops_marker():
     encoder = QQOutboundSegmentEncoder(enable_text_face_token=lambda: False)
-    assert encoder.convert_segments([{"type": "text", "data": "[小表情#187]"}]) == [
-        {"type": "text", "data": {"text": "[小表情#187]"}}
+    assert encoder.convert_segments([{"type": "text", "data": "真困[小表情#25]"}]) == [
+        {"type": "text", "data": {"text": "真困"}}
+    ]
+
+
+def test_bare_face_marker_without_id_is_dropped():
+    """模型漏写 ID 时只留一个裸 ``[小表情]``，连同前面空格一起清掉。"""
+    encoder = QQOutboundSegmentEncoder(enable_text_face_token=lambda: True)
+    assert encoder.convert_segments(
+        [{"type": "text", "data": "我进去那不成了自己煮自己 [小表情]"}]
+    ) == [{"type": "text", "data": {"text": "我进去那不成了自己煮自己"}}]
+
+
+def test_bare_face_marker_only_leaves_empty_text_segment():
+    """整条只剩标记时退回空文本段，保持可发送结构。"""
+    encoder = QQOutboundSegmentEncoder(enable_text_face_token=lambda: True)
+    assert encoder.convert_segments([{"type": "text", "data": "[小表情]"}]) == [
+        {"type": "text", "data": {"text": ""}}
+    ]
+
+
+def test_face_marker_strip_keeps_other_bracket_text():
+    """剥标记不能吃掉别的方括号文本。"""
+    encoder = QQOutboundSegmentEncoder(enable_text_face_token=lambda: True)
+    assert encoder.convert_segments([{"type": "text", "data": "[图片][小表情][注]"}]) == [
+        {"type": "text", "data": {"text": "[图片][注]"}}
     ]
 
 

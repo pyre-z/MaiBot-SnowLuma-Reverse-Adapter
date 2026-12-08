@@ -43,6 +43,14 @@ QQ_FACE_NAME_TOKEN_PATTERN = re.compile(
     r"\[(" + "|".join(re.escape(name) for name in sorted(QQ_FACE_IDS_BY_NAME, key=len, reverse=True)) + r")\]"
 )
 
+# 无法使用的出站小表情标记：裸 ``[小表情]``（模型漏写 ID）、
+# ``[小表情#表外ID]``、``[小表情·名字#表外ID]``。这些一律静默剥掉而不是保留原文：
+# 露出的内部标记在群里就是乱码，比少一个表情难看得多（replyer 提示词自己也这么要求）。
+# 只看形状不看表内容，所以与三个转换开关无关——开关关掉时也不该把标记发给对方。
+QQ_FACE_MARKER_PATTERN = re.compile(
+    r"\[小表情(?:·[^\[\]\n]{1,60})?(?:#[^\]\n]{0,16})?\]"
+)
+
 
 class QQOutboundSegmentEncoder:
     """将 Host 消息段转换为 OneBot 消息段。"""
@@ -204,6 +212,44 @@ class QQOutboundSegmentEncoder:
                 text_value,
                 spacing_digits=self._digit_spacing_enabled(),
             )
+        matches = self._collect_face_matches(text_value)
+        # 先算出「哪些标记真能转」，再把剩下的（裸 tag、表外 ID、无 ID 的视觉描述锚点）
+        # 整段剥掉；否则它们会作为内部标记原样出现在对方聊天窗口里。
+        # 剥离会改变下标，所以剥完必须重新收集一次。
+        text_value = self._strip_unused_face_markers(
+            text_value, {(start, end) for start, end, _ in matches}
+        )
+        matches = self._collect_face_matches(text_value)
+
+        if not matches:
+            return [{"type": "text", "data": {"text": text_value}}]
+
+        matches.sort(key=lambda entry: entry[0])
+        segments: List[Dict[str, Any]] = []
+        cursor = 0
+        for start, end, face_id in matches:
+            if start < cursor:
+                continue
+            if start > cursor:
+                segments.append({"type": "text", "data": {"text": text_value[cursor:start]}})
+            segments.append({"type": "face", "data": {"id": face_id}})
+            cursor = end
+        if cursor < len(text_value):
+            segments.append({"type": "text", "data": {"text": text_value[cursor:]}})
+        # 剥掉标记后可能只剩空白或空串，此时退回单个空文本段，保持可发送结构。
+        if not segments:
+            segments.append({"type": "text", "data": {"text": ""}})
+        return segments
+
+    def _collect_face_matches(self, text_value: str) -> List[tuple[int, int, str]]:
+        """收集当前文本里能真正转成 QQ 原生表情的片段。
+
+        Args:
+            text_value: 盘古之白处理后的正文。
+
+        Returns:
+            List[tuple[int, int, str]]: ``(起, 止, face_id)``；未排序。
+        """
         matches: List[tuple[int, int, str]] = []
         if self._flag_enabled(self._enable_text_face_conversion):
             matches.extend(
@@ -228,23 +274,41 @@ class QQOutboundSegmentEncoder:
                 (match.start(), match.end(), QQ_FACE_IDS_BY_NAME[match.group(1)])
                 for match in QQ_FACE_NAME_TOKEN_PATTERN.finditer(text_value)
             )
+        return matches
 
-        if not matches:
-            return [{"type": "text", "data": {"text": text_value}}]
+    @staticmethod
+    def _strip_unused_face_markers(text_value: str, converted_spans: set[tuple[int, int]]) -> str:
+        """删除不会转成表情的 ``[小表情…]`` 标记。
 
-        matches.sort(key=lambda entry: entry[0])
-        segments: List[Dict[str, Any]] = []
-        cursor = 0
-        for start, end, face_id in matches:
-            if start < cursor:
-                continue
-            if start > cursor:
-                segments.append({"type": "text", "data": {"text": text_value[cursor:start]}})
-            segments.append({"type": "face", "data": {"id": face_id}})
-            cursor = end
-        if cursor < len(text_value):
-            segments.append({"type": "text", "data": {"text": text_value[cursor:]}})
-        return segments
+        模型漏写 ID（裸 ``[小表情]``）、填了表情表里没有的 ID（``[小表情#184]``）、
+        或整段抄回带视觉描述却没有 ID 的锚点，都属于发出去只会暴露内部格式的情况。
+        这里连同标记前后多余的空格一起清掉，避免留下「自己 [小表情]」这种空洞。
+
+        Args:
+            text_value: 待处理正文。
+            converted_spans: 会被转换成表情的片段区间集合，这些必须原样保留。
+
+        Returns:
+            str: 去掉无效标记后的正文。
+        """
+        if "小表情" not in text_value:
+            return text_value
+        removed = 0
+
+        def substitute(match: "re.Match[str]") -> str:
+            nonlocal removed
+            if (match.start(), match.end()) in converted_spans:
+                return match.group(0)
+            removed += 1
+            return ""
+
+        stripped = QQ_FACE_MARKER_PATTERN.sub(substitute, text_value)
+        if not removed:
+            return stripped
+        # 标记去掉后收拾空格：标点前的空格、连续空格、段尾空格。
+        stripped = re.sub(r"[ \t]+(?=[，。！？、；：）】」!?,.;:])", "", stripped)
+        stripped = re.sub(r"[ \t]{2,}", " ", stripped)
+        return stripped.rstrip(" \t")
 
     @staticmethod
     def _flag_enabled(flag: Optional[Callable[[], bool]]) -> bool:
