@@ -107,14 +107,22 @@ def test_qzone_and_account_apis_forward_exact_actions_and_params():
     assert_forward(account, "api_set_friends_category", "set_friends_category", params)
 
 
-def test_qzone_read_apis_use_soft_failure_but_writes_stay_strict():
+def test_qzone_soft_and_strict_split():
     qzone = make_service(QQQzoneApiMixin)
     import asyncio
 
-    for method in ("api_get_qzone_msg_list", "api_get_qzone_feeds", "api_get_qzone_msg_detail"):
-        asyncio.run(getattr(qzone, method)({}))
+    soft_methods = (
+        "api_get_qzone_msg_list",
+        "api_get_qzone_feeds",
+        "api_get_qzone_msg_detail",
+        "api_like_qzone",
+        "api_unlike_qzone",
+        "api_comment_qzone",
+    )
+    for method in soft_methods:
+        asyncio.run(getattr(qzone, method)({"tid": "t1", "content": "hi"}))
         assert qzone._action_service.raise_on_failure_flags[-1] is False, method
-    for method in ("api_like_qzone", "api_comment_qzone", "api_send_qzone_msg"):
+    for method in ("api_send_qzone_msg", "api_delete_qzone_msg"):
         asyncio.run(getattr(qzone, method)({"tid": "t1", "content": "hi"}))
         assert qzone._action_service.raise_on_failure_flags[-1] is True, method
 

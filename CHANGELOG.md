@@ -13,7 +13,11 @@
   - `QQActionService.call_action` 新增 `raise_on_failure`（默认 `True`，行为不变）；
     为 `False` 时把对端失败响应原样交回调用方判定；
   - `get_qzone_msg_list` / `get_qzone_feeds` / `get_qzone_msg_detail` 改为软失败，
-    返回 `status=failed` 的原始响应；写接口（发布 / 删除 / 点赞 / 评论）仍然抛异常；
+    返回 `status=failed` 的原始响应；
+  - `like_qzone` / `unlike_qzone` / `comment_qzone` 同样走软失败：说说被删
+    （`-10052`）或权限收紧时返回失败响应，由调用方记录并继续；
+  - 发布（`send_qzone_msg`）与删除（`delete_qzone_msg`）仍抛异常，不允许出现
+    「以为发了 / 删了」的成功假象；
   - 传输层故障（对端未连接、超时）在软模式下照常抛出，不会被吞成业务失败。
 
 ## 4.10.0

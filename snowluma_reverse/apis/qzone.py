@@ -4,11 +4,13 @@
 ``supports_qzone`` 不满足时，这些 API 显式报错而不是静默降级，
 调用方（如 ai_draw 等插件）能准确感知当前连接的能力边界。
 
-只读接口（说说列表 / 好友动态 / 说说详情）走「软失败」：对方把空间设成
-保密时 QQ 会返回 ``-10031``，这是正常业务结果而非插件异常，所以把原始
-失败响应交给调用方判定（``status=failed`` / ``retcode`` 非 0），不抛异常
-——否则宿主插件运行时会为每一次隐私拦截打一条 ERRO + traceback。
-写接口（发布 / 删除 / 点赞 / 评论）仍然抛异常，失败必须让调用方看见。
+只读接口（说说列表 / 好友动态 / 说说详情）与互动接口（点赞 / 取消点赞 / 评论）
+走「软失败」：对方把空间设成保密时 QQ 返回 ``-10031``，说说被删时点赞/评论返回
+``-10052`` —— 这些都是正常业务结果而非插件异常，所以把原始失败响应交给调用方
+判定（``status=failed`` / ``retcode`` 非 0），不抛异常——否则宿主插件运行时会为
+每一次隐私拦截或内容失效打一条 ERRO + traceback。
+发布（``send_qzone_msg``）与删除（``delete_qzone_msg``）仍然抛异常：这两类失败
+必须让调用方明确感知，不能有「以为发了/删了」的空间。
 """
 
 from __future__ import annotations
@@ -88,6 +90,9 @@ class QQQzoneApiMixin(QQApiSupportMixin):
     async def api_send_qzone_msg(self, params: QQApiParamsInput = None) -> Dict[str, Any]:
         """调用对端的 ``send_qzone_msg`` 动作。
 
+        发布失败必须让调用方明确感知（不能出现「以为发了」），因此这里保持
+        严格模式：对端返回失败就抛 ``RuntimeError``。
+
         Args:
             params: 传递给对端的动作参数字典；具体字段请参考对端文档。
 
@@ -121,14 +126,17 @@ class QQQzoneApiMixin(QQApiSupportMixin):
     async def api_like_qzone(self, params: QQApiParamsInput = None) -> Dict[str, Any]:
         """调用对端的 ``like_qzone`` 动作。
 
+        点赞失败多是说说已被删除 / 权限收紧，属于业务结果：
+        失败响应原样返回给调用方判定，不抛异常。
+
         Args:
             params: 传递给对端的动作参数字典；具体字段请参考对端文档。
 
         Returns:
-            Dict[str, Any]: 对端返回的原始响应字典。
+            Dict[str, Any]: 对端返回的原始响应字典，可能是失败响应。
         """
         self._ensure_qzone_supported()
-        return await self._call_napcat_action("like_qzone", params)
+        return await self._call_napcat_action_soft("like_qzone", params)
 
     @API(
         "adapter.napcat.qzone.unlike_qzone",
@@ -139,14 +147,16 @@ class QQQzoneApiMixin(QQApiSupportMixin):
     async def api_unlike_qzone(self, params: QQApiParamsInput = None) -> Dict[str, Any]:
         """调用对端的 ``unlike_qzone`` 动作。
 
+        取消点赞同样是幂等业务：目标不存在时失败响应原样返回，不抛异常。
+
         Args:
             params: 传递给对端的动作参数字典；具体字段请参考对端文档。
 
         Returns:
-            Dict[str, Any]: 对端返回的原始响应字典。
+            Dict[str, Any]: 对端返回的原始响应字典，可能是失败响应。
         """
         self._ensure_qzone_supported()
-        return await self._call_napcat_action("unlike_qzone", params)
+        return await self._call_napcat_action_soft("unlike_qzone", params)
 
     @API(
         "adapter.napcat.qzone.comment_qzone",
@@ -157,14 +167,17 @@ class QQQzoneApiMixin(QQApiSupportMixin):
     async def api_comment_qzone(self, params: QQApiParamsInput = None) -> Dict[str, Any]:
         """调用对端的 ``comment_qzone`` 动作。
 
+        评论最常见的失败是说说已被删除（``-10052``）或权限收紧，属于业务结果
+        而非插件故障：失败响应原样返回给调用方判定（记录失败并继续），不抛异常。
+
         Args:
             params: 传递给对端的动作参数字典；具体字段请参考对端文档。
 
         Returns:
-            Dict[str, Any]: 对端返回的原始响应字典。
+            Dict[str, Any]: 对端返回的原始响应字典，可能是失败响应。
         """
         self._ensure_qzone_supported()
-        return await self._call_napcat_action("comment_qzone", params)
+        return await self._call_napcat_action_soft("comment_qzone", params)
 
     @API(
         "adapter.napcat.qzone.get_qzone_msg_detail",
