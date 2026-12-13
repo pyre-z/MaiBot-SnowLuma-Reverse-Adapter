@@ -14,12 +14,17 @@ from snowluma_reverse.apis.qzone import QQQzoneApiMixin
 
 
 class FakeActionService:
-    def __init__(self):
+    def __init__(self, response: Dict[str, Any] | None = None):
         self.calls: List[tuple[str, Dict[str, Any]]] = []
+        self.response = response or {"status": "ok", "retcode": 0, "data": {}}
+        self.raise_on_failure_flags: List[bool] = []
 
-    async def call_action(self, action: str, params: Dict[str, Any]) -> Dict[str, Any]:
+    async def call_action(
+        self, action: str, params: Dict[str, Any], *, raise_on_failure: bool = True
+    ) -> Dict[str, Any]:
         self.calls.append((action, params))
-        return {"status": "ok", "retcode": 0, "data": {}}
+        self.raise_on_failure_flags.append(raise_on_failure)
+        return self.response
 
 
 class Runtime:
@@ -94,10 +99,24 @@ def test_qzone_and_account_apis_forward_exact_actions_and_params():
     qzone = make_service(QQQzoneApiMixin)
     params = {"msg_id": "detail-1", "cmt_id": 2}
     assert_forward(qzone, "api_get_qzone_msg_detail", "get_qzone_msg_detail", params)
+    # 只读接口走软失败：对端业务失败要交给调用方判定，不抛异常
+    assert qzone._action_service.raise_on_failure_flags[-1] is False
 
     account = make_service(QQAccountApiMixin)
     params = {"uin": 10001, "categoryId": 3, "categoryName": "家人"}
     assert_forward(account, "api_set_friends_category", "set_friends_category", params)
+
+
+def test_qzone_read_apis_use_soft_failure_but_writes_stay_strict():
+    qzone = make_service(QQQzoneApiMixin)
+    import asyncio
+
+    for method in ("api_get_qzone_msg_list", "api_get_qzone_feeds", "api_get_qzone_msg_detail"):
+        asyncio.run(getattr(qzone, method)({}))
+        assert qzone._action_service.raise_on_failure_flags[-1] is False, method
+    for method in ("api_like_qzone", "api_comment_qzone", "api_send_qzone_msg"):
+        asyncio.run(getattr(qzone, method)({"tid": "t1", "content": "hi"}))
+        assert qzone._action_service.raise_on_failure_flags[-1] is True, method
 
 
 def test_required_param_validation():

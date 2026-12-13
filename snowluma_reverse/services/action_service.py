@@ -37,15 +37,25 @@ class QQActionService:
         self._profile_state = profile_state
         self._unsupported_warned: set[str] = set()
 
-    async def call_action(self, action_name: str, params: Mapping[str, Any]) -> Dict[str, Any]:
+    async def call_action(
+        self,
+        action_name: str,
+        params: Mapping[str, Any],
+        *,
+        raise_on_failure: bool = True,
+    ) -> Dict[str, Any]:
         """调用 OneBot 动作并要求返回成功结果。
 
         Args:
             action_name: OneBot 动作名称。
             params: 动作参数。
+            raise_on_failure: 为 ``False`` 时，对端返回业务失败（``status`` 非 ok
+                或 ``retcode`` 非 0）也把原始响应交给调用方判定，不抛异常。
+                传输层异常（对端未连接、超时、协议错误）仍然抛出。
 
         Returns:
-            Dict[str, Any]: 对端返回的原始响应字典。
+            Dict[str, Any]: 对端返回的原始响应字典；``raise_on_failure=False``
+            时可能是 ``status=failed`` 的失败响应。
 
         Raises:
             RuntimeError: 当动作执行失败或平台返回非成功状态时抛出。
@@ -67,6 +77,11 @@ class QQActionService:
 
         if str(response.get("status") or "").lower() != "ok" or response.get("retcode", 0) != 0:
             error_message = str(response.get("wording") or response.get("message") or "unknown")
+            if not raise_on_failure:
+                # 业务失败由调用方判定（如 QZone 的 -10031 空间保密），
+                # 不能让宿主把它当成插件异常打 ERRO + traceback。
+                self._logger.debug(f"对端动作返回失败，交由调用方判定: action={action_name} message={error_message}")
+                return response
             raise RuntimeError(f"对端动作返回失败: action={action_name} message={error_message}")
         await self._confirm_group_delivery(action_name, normalized_params, response)
         return response

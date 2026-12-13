@@ -228,6 +228,30 @@ class QQApiSupportMixin:
         normalized_params = self._normalize_params(params)
         return await self._require_action_service().call_action(normalized_action_name, normalized_params)
 
+    async def _call_napcat_action_soft(
+        self,
+        action_name: str,
+        params: QQApiParamsInput = None,
+    ) -> QQActionResponse:
+        """调用 OneBot 动作，对端业务失败时原样返回响应而不是抛异常。
+
+        用于「失败也是正常业务结果」的只读接口（如 QZone 的说说列表：
+        对方空间保密时 QQ 返回 ``-10031``）。把判定权交给调用方，
+        避免宿主把预期内的业务失败记成插件异常。传输层异常仍会抛出。
+
+        Args:
+            action_name: OneBot 动作名称。
+            params: 传递给对端的动作参数。
+
+        Returns:
+            Dict[str, Any]: 对端返回的原始响应字典，可能是失败响应。
+        """
+        normalized_action_name = self._normalize_non_empty_string(action_name, "action_name")
+        normalized_params = self._normalize_params(params)
+        return await self._require_action_service().call_action(
+            normalized_action_name, normalized_params, raise_on_failure=False
+        )
+
     async def _call_napcat_action_data(
         self,
         action_name: str,

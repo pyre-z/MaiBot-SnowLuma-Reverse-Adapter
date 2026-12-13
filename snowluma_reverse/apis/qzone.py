@@ -3,6 +3,12 @@
 仅 SnowLuma 客户端实现了 QZone 系列动作；画像能力位
 ``supports_qzone`` 不满足时，这些 API 显式报错而不是静默降级，
 调用方（如 ai_draw 等插件）能准确感知当前连接的能力边界。
+
+只读接口（说说列表 / 好友动态 / 说说详情）走「软失败」：对方把空间设成
+保密时 QQ 会返回 ``-10031``，这是正常业务结果而非插件异常，所以把原始
+失败响应交给调用方判定（``status=failed`` / ``retcode`` 非 0），不抛异常
+——否则宿主插件运行时会为每一次隐私拦截打一条 ERRO + traceback。
+写接口（发布 / 删除 / 点赞 / 评论）仍然抛异常，失败必须让调用方看见。
 """
 
 from __future__ import annotations
@@ -39,14 +45,18 @@ class QQQzoneApiMixin(QQApiSupportMixin):
     async def api_get_qzone_msg_list(self, params: QQApiParamsInput = None) -> Dict[str, Any]:
         """调用对端的 ``get_qzone_msg_list`` 动作。
 
+        对方空间保密时对端返回 ``code=-10031``：这里把失败响应原样返回，
+        由调用方按 ``status`` / ``retcode`` 判定（如记为不可读并跳过），
+        不抛异常。
+
         Args:
             params: 传递给对端的动作参数字典；具体字段请参考对端文档。
 
         Returns:
-            Dict[str, Any]: 对端返回的原始响应字典。
+            Dict[str, Any]: 对端返回的原始响应字典，可能是失败响应。
         """
         self._ensure_qzone_supported()
-        return await self._call_napcat_action("get_qzone_msg_list", params)
+        return await self._call_napcat_action_soft("get_qzone_msg_list", params)
 
     @API(
         "adapter.napcat.qzone.get_qzone_feeds",
@@ -57,14 +67,17 @@ class QQQzoneApiMixin(QQApiSupportMixin):
     async def api_get_qzone_feeds(self, params: QQApiParamsInput = None) -> Dict[str, Any]:
         """调用对端的 ``get_qzone_feeds`` 动作。
 
+        好友动态受 QQ 限流（``-10000/-10001``）时有发生，属于可重试的业务
+        失败：失败响应原样返回，由调用方判定，不抛异常。
+
         Args:
             params: 传递给对端的动作参数字典；具体字段请参考对端文档。
 
         Returns:
-            Dict[str, Any]: 对端返回的原始响应字典。
+            Dict[str, Any]: 对端返回的原始响应字典，可能是失败响应。
         """
         self._ensure_qzone_supported()
-        return await self._call_napcat_action("get_qzone_feeds", params)
+        return await self._call_napcat_action_soft("get_qzone_feeds", params)
 
     @API(
         "adapter.napcat.qzone.send_qzone_msg",
@@ -162,11 +175,14 @@ class QQQzoneApiMixin(QQApiSupportMixin):
     async def api_get_qzone_msg_detail(self, params: QQApiParamsInput = None) -> Dict[str, Any]:
         """调用对端的 ``get_qzone_msg_detail`` 动作。
 
+        与说说列表同属只读接口：说说被删、权限收紧时对端返回业务失败，
+        失败响应原样返回给调用方判定，不抛异常。
+
         Args:
             params: 动作参数字典；通常必填说说标识，由对端动作透传校验。
 
         Returns:
-            Dict[str, Any]: 对端返回的原始响应字典。
+            Dict[str, Any]: 对端返回的原始响应字典，可能是失败响应。
         """
         self._ensure_qzone_supported()
-        return await self._call_napcat_action("get_qzone_msg_detail", params)
+        return await self._call_napcat_action_soft("get_qzone_msg_detail", params)

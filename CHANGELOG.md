@@ -2,6 +2,20 @@
 
 本项目从 `MaiBot-SnowLuma-Adapter` 1.1.8 派生，上游历史见 `UPSTREAM-CHANGELOG.md`。
 
+## 4.10.1
+
+### 修复
+
+- **QZone 只读接口的业务失败不再被记成插件异常**。对方空间保密时 QQ 返回
+  `-10031`，适配器此前一律 `raise RuntimeError`，宿主插件运行时随即为每一次隐私
+  拦截打一条 `[ERRO] ... 执行异常` + traceback —— 调用方（如 `pyre-z.qzone` 的
+  定时读说说）其实早已把它归类为「空间保密」并跳过，日志纯属噪音。
+  - `QQActionService.call_action` 新增 `raise_on_failure`（默认 `True`，行为不变）；
+    为 `False` 时把对端失败响应原样交回调用方判定；
+  - `get_qzone_msg_list` / `get_qzone_feeds` / `get_qzone_msg_detail` 改为软失败，
+    返回 `status=failed` 的原始响应；写接口（发布 / 删除 / 点赞 / 评论）仍然抛异常；
+  - 传输层故障（对端未连接、超时）在软模式下照常抛出，不会被吞成业务失败。
+
 ## 4.10.0
 
 ### 新增
