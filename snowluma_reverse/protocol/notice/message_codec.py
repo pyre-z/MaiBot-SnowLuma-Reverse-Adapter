@@ -33,11 +33,17 @@ class QQNoticeCodec:
         """清空通知编解码层的短期缓存（断连时调用）。"""
         self._entity_resolver.clear_cache()
 
-    async def build_notice_message_dict(self, payload: QQPayload) -> Optional[QQPayloadDict]:
+    async def build_notice_message_dict(
+        self,
+        payload: QQPayload,
+        notice_settings: Any = None,
+    ) -> Optional[QQPayloadDict]:
         """将 ``notice`` 事件转换为 Host 可接受的消息字典。
 
         Args:
             payload: 对端推送的原始通知事件。
+            notice_settings: 当前生效的通知配置（可选）；用于读取
+                ``enable_emoji_like_description`` 等渲染开关，为 ``None`` 时按默认值渲染。
 
         Returns:
             Optional[QQPayloadDict]: 成功时返回标准 ``MessageDict``；无法识别时返回 ``None``。
@@ -56,6 +62,9 @@ class QQNoticeCodec:
             payload,
             self._entity_resolver.resolve_display_name,
             self_id,
+            emoji_like_description=bool(
+                getattr(notice_settings, "enable_emoji_like_description", True)
+            ),
         )
         if not notice_text:
             return None

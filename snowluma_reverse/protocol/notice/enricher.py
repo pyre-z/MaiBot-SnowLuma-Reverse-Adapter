@@ -6,6 +6,7 @@ from typing import Any, Dict, Optional, Tuple
 
 from ...services import QQQueryService
 from .helpers import normalize_optional_string
+from .text_safety import sanitize_display_name
 
 _DISPLAY_NAME_CACHE_MAX_ENTRIES = 512
 
@@ -25,6 +26,9 @@ class QQNoticeEntityResolver:
     async def resolve_display_name(self, group_id: str, user_id: str, default: str = "QQ用户") -> str:
         """解析通知文本中展示用的用户名（带缓存，移植自 SnowLuma 适配器）。
 
+        返回值一定是清洗过的：昵称/群名片是用户可控文本，直接拼进 prompt 会被
+        用来伪造通知行或撑上下文（见 ``text_safety``）。
+
         Args:
             group_id: 群号；私聊为空字符串。
             user_id: 目标用户号；空取 ``default``，"0" 表示全体成员。
@@ -35,7 +39,7 @@ class QQNoticeEntityResolver:
         """
         normalized_user_id = str(user_id or "").strip()
         if not normalized_user_id:
-            return default
+            return sanitize_display_name(default) or "QQ用户"
         if normalized_user_id == "0":
             return "全体成员"
 
@@ -45,7 +49,8 @@ class QQNoticeEntityResolver:
             return cached_name
 
         user_info = await self.build_user_info(group_id, normalized_user_id)
-        display_name = str(user_info.get("user_cardname") or user_info.get("user_nickname") or normalized_user_id)
+        raw_name = str(user_info.get("user_cardname") or user_info.get("user_nickname") or normalized_user_id)
+        display_name = sanitize_display_name(raw_name) or normalized_user_id
         if len(self._display_name_cache) >= _DISPLAY_NAME_CACHE_MAX_ENTRIES:
             self._display_name_cache.clear()
         self._display_name_cache[cache_key] = display_name
@@ -85,10 +90,12 @@ class QQNoticeEntityResolver:
                 "user_cardname": None,
             }
 
+        nickname = sanitize_display_name(member_info.get("nickname") or user_id) or user_id
+        card = sanitize_display_name(normalize_optional_string(member_info.get("card")) or "") or None
         return {
             "user_id": user_id,
-            "user_nickname": str(member_info.get("nickname") or user_id),
-            "user_cardname": normalize_optional_string(member_info.get("card")),
+            "user_nickname": nickname,
+            "user_cardname": card,
         }
 
     async def build_group_info(self, group_id: str) -> Optional[Dict[str, str]]:
@@ -104,5 +111,6 @@ class QQNoticeEntityResolver:
             return None
 
         group_info = await self._query_service.get_group_info(group_id)
-        group_name = str(group_info.get("group_name") or f"group_{group_id}") if group_info else f"group_{group_id}"
+        raw_name = str(group_info.get("group_name") or "") if group_info else ""
+        group_name = sanitize_display_name(raw_name) or f"group_{group_id}"
         return {"group_id": group_id, "group_name": group_name}

@@ -195,11 +195,50 @@ FACE_SEMANTICS: Dict[str, Dict[str, object]] = {
     "395": {"description": "吐舌头逗人，玩笑式地表示才不服气。", "tags": ["调皮", "挑衅", "玩笑"]},
 }
 
+#: 只在「表情回应」玩法里才会出现的补充表情。
+#:
+#: 这些 ID 不属于聊天表情表（``QQ_FACE_DESCRIPTIONS`` 里没有 12951），
+#: 或者有名字但没有语义（424/478/479）。它们只能用于 ``set_msg_emoji_like``，
+#: 但对模型来说「能不能搜到 / 能不能贴」是同一件事，所以并进语义检索。
+#:
+#: 来源：cateye_set_msg_emoji_like_api_modify 的 ``emoji_reaction_extra.json``（MIT），
+#: 按本仓的实际群聊记录核对过 12951（群友贴出来时协议端回显 ``emoji_id=12951``）。
+#:
+#: ⚠️ 379 已实测裁决（2026-12-14）：贴出去后 QQ 客户端显示「企鹅流泪」，
+#: 对端合并表写「点赞」是错的，本仓 ``QQ_FACE_DESCRIPTIONS`` 无误 —— 故不收录进本表。
+REACTION_EXTRA_SEMANTICS: Dict[str, Dict[str, object]] = {
+    "12951": {
+        "name": "祝",
+        "description": "「㊗」日文的祝贺按钮，红底白字；用来道喜、起哄，也常被当猪猪梗用。",
+        "tags": ["祝福", "道喜", "祝", "玩梗", "调侃", "可爱"],
+    },
+    "424": {
+        "description": "疯狂按按钮。回应刺激、惊讶或好笑的消息，也可夸张地表示强烈赞同。",
+        "tags": ["惊讶", "好笑", "刺激", "强烈赞同", "起哄"],
+    },
+    "478": {
+        "description": "连说两声对的，肯定对方的说法，或确认对方说中了。",
+        "tags": ["肯定", "赞同", "认同", "确认"],
+    },
+    "479": {
+        "description": "连说两声不对，轻松地否定或反对，也可提醒对方说错了。",
+        "tags": ["否定", "反对", "不同意", "纠正"],
+    },
+}
+
+#: 语义检索与贴表情白名单使用的全量表（聊天表情 + 回应专用表情）。
+ALL_SEMANTICS: Dict[str, Dict[str, object]] = {**FACE_SEMANTICS, **REACTION_EXTRA_SEMANTICS}
+
 
 def build_keyword_index() -> Dict[str, List[str]]:
-    """构建情绪标签/关键词 -> 表情 ID 列表的倒排索引。"""
+    """构建情绪标签/关键词 -> 表情 ID 列表的倒排索引。
+
+    索引覆盖 ``ALL_SEMANTICS``：回应专用表情（如「祝」）同样需要能被中文关键词搜到，
+    否则模型永远不知道该传哪个 ID。
+    """
+
     index: Dict[str, List[str]] = {}
-    for emoji_id, meta in FACE_SEMANTICS.items():
+    for emoji_id, meta in ALL_SEMANTICS.items():
         for tag in meta.get("tags") or []:  # type: ignore[union-attr]
             bucket = index.setdefault(str(tag), [])
             if emoji_id not in bucket:

@@ -66,6 +66,30 @@ class QQNoticeConfig(PluginConfigBase):
         label_en="Route emoji reactions",
         label_ja="絵文字リアクションを転送",
     )
+    enable_emoji_like_description: bool = Field(
+        default=True,
+        description="是否在表情回应通知里附一句表情描述。",
+        json_schema_extra={
+            "hint": (
+                "开启后「[事件-群消息表情回应]」会带上表情含义（如「祝：㊗ 红底白字」），"
+                "模型更容易理解回应的语气；每条通知会多几十个 token。"
+            ),
+            "i18n": _schema_i18n(
+                label_en="Describe emoji reactions",
+                label_ja="絵文字リアクションに説明を付与",
+                hint_en=(
+                    "When enabled, emoji reaction notices carry a short description of the emoji "
+                    "so the model understands the tone; adds a few dozen tokens per notice."
+                ),
+                hint_ja=(
+                    "有効にすると、絵文字リアクション通知に絵文字の意味が付き、"
+                    "モデルが反応のニュアンスを理解しやすくなります（通知ごとに数十トークン増）。"
+                ),
+            ),
+            "label": "表情回应附描述",
+            "order": 17,
+        },
+    )
     enable_group_upload: bool = _notice_field(
         label="传递群文件上传",
         description="是否传递群文件上传通知。",

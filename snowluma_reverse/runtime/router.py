@@ -214,7 +214,7 @@ class QQEventRouter:
             )
             return
 
-        message_dict = await runtime.notice_codec.build_notice_message_dict(payload)
+        message_dict = await runtime.notice_codec.build_notice_message_dict(payload, settings.notice)
         if message_dict is None:
             return
 

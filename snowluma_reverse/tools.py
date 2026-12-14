@@ -9,8 +9,13 @@ from typing import Any, Dict, List, Mapping, Optional
 from maibot_sdk import Tool
 from maibot_sdk.types import ToolParameterInfo, ToolParamType
 
-from .data.faces import QQ_FACE_DESCRIPTIONS
-from .emoji_semantics import describe_emoji, format_hints, is_known_emoji, search_emojis
+from .emoji_semantics import (
+    describe_emoji,
+    emoji_display_name,
+    format_hints,
+    is_known_emoji,
+    search_emojis,
+)
 from .dress import DressError, fetch_dress, format_summary, pick
 from .profile import MSG_ACTION_STYLE_GENERIC
 from .render import parse_color, render_card, to_base64_source
@@ -455,11 +460,14 @@ class QQLlmToolsMixin:
         "react_emoji",
         platforms="qq",
         description=(
-            "给一条消息贴 QQ 表情回应（消息回应），如点赞、爱心、无语、吃瓜等。"
-            "emoji_id 支持两种写法：① 传中文情绪词（如「赞同」「无语」「吃瓜」）先用语义检索，"
-            "工具会返回匹配表情的 ID、名称和描述，再拿 ID 贴；② 直接传数字 ID。"
+            "给一条消息贴 QQ 表情回应（消息下方的表态），如点赞、爱心、无语、吃瓜等。"
+            "什么时候用：想表达态度但懒得单独发一句时——赞同、笑到了、无语、看戏、道喜，"
+            "直接给那条消息贴个表情，比再发一句话更像真人。同一条消息贴一次就行，别反复贴。"
+            "emoji_id 支持三种写法：① 传中文情绪词（如「赞同」「无语」「吃瓜」）先用语义检索，"
+            "工具会返回匹配表情的 ID、名称和描述，再拿 ID 贴；② 直接传数字 ID；"
+            "③ 直接传 emoji 字符本身（如 😀、㊗️），工具会按 Unicode 码位换算。"
             "常见 ID：76=赞、66=爱心、63=玫瑰、21=可爱、5=流泪、78=握手、144=喝彩、"
-            "174=无奈、357=裂开、271=吃瓜、46=猪头。"
+            "174=无奈、357=裂开、271=吃瓜、46=猪头、12951=祝（㊗，红底白字，道喜/起哄用）。"
             "如果想表达的情绪不在上面，就先传情绪词查一下，别凭印象编 ID。"
         ),
         parameters=[
@@ -492,6 +500,11 @@ class QQLlmToolsMixin:
         del kwargs
 
         raw_emoji = str(emoji_id or "").strip()
+
+        # 直接传了一个 emoji 字符（😀 / ㊗️）→ 按码位当 ID，省掉一次检索往返。
+        direct_char = raw_emoji.rstrip("\ufe0f")
+        if len(direct_char) == 1 and is_known_emoji(str(ord(direct_char))):
+            raw_emoji = str(ord(direct_char))
 
         # 非纯数字 → 当作情绪词做语义检索，不真的贴表情
         if raw_emoji and not raw_emoji.lstrip("+-").isdigit():
@@ -546,7 +559,7 @@ class QQLlmToolsMixin:
         except Exception as exc:
             return {"success": False, "error": str(exc)}
 
-        emoji_name = QQ_FACE_DESCRIPTIONS.get(str(normalized_emoji_id), "")
+        emoji_name = emoji_display_name(str(normalized_emoji_id))
         semantics = describe_emoji(str(normalized_emoji_id))
         emoji_text = f"[{emoji_name}]" if emoji_name else f"[表情{normalized_emoji_id}]"
         extra = ""

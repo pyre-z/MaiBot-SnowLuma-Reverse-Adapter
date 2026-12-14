@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Awaitable, Callable, List, Mapping
 
-from ...data.faces import QQ_FACE_DESCRIPTIONS
+from ...emoji_semantics import describe_emoji, emoji_display_name
 
 DisplayNameResolver = Callable[[str, str, str], Awaitable[str]]
 
@@ -22,6 +22,8 @@ class QQNoticeTextRenderer:
         payload: Mapping[str, Any],
         resolve_display_name: DisplayNameResolver,
         self_id: str,
+        *,
+        emoji_like_description: bool = True,
     ) -> str:
         """根据通知事件生成可读文本。
 
@@ -29,6 +31,7 @@ class QQNoticeTextRenderer:
             payload: 原始通知事件。
             resolve_display_name: 展示名解析回调（带缓存），签名为 ``(group_id, user_id, default)``。
             self_id: 当前机器人账号 ID。
+            emoji_like_description: 表情回应通知是否附一句表情描述（省 token 时可关）。
 
         Returns:
             str: 生成的可读通知文本；返回空字符串表示无需注入。
@@ -74,7 +77,13 @@ class QQNoticeTextRenderer:
         if notice_type == "essence":
             return await self._build_essence_notice_text(payload, resolve_display_name, group_id, sub_type)
         if notice_type == "group_msg_emoji_like":
-            return await self._build_emoji_like_notice_text(payload, resolve_display_name, group_id)
+            return await self._build_emoji_like_notice_text(
+                payload,
+                resolve_display_name,
+                group_id,
+                self_id,
+                with_description=emoji_like_description,
+            )
         return f"[notice] {notice_type}.{sub_type}".strip(".")
 
     async def _build_recall_notice_text(
@@ -274,23 +283,41 @@ class QQNoticeTextRenderer:
         payload: Mapping[str, Any],
         resolve_display_name: DisplayNameResolver,
         group_id: str,
+        self_id: str = "",
+        *,
+        with_description: bool = True,
     ) -> str:
-        """构造群消息表情回应通知文本。"""
+        """构造群消息表情回应通知文本。
 
-        user_name = await resolve_display_name(group_id, str(payload.get("user_id") or "").strip(), "QQ用户")
+        机器人自己贴的表情也会被协议端回显成同一种通知。这种回显写成「我」而不是
+        展示名 —— 否则模型看到的是「小虎鲸 对消息表达了赞」，像别人在贴，容易重复贴
+        或对着自己的动作接话。
+        """
+        user_id = str(payload.get("user_id") or "").strip()
+        if user_id and self_id and user_id == self_id:
+            user_name = "我"
+        else:
+            user_name = await resolve_display_name(group_id, user_id, "QQ用户")
+
         likes = payload.get("likes", [])
         emoji_texts: List[str] = []
+        first_description = ""
         if isinstance(likes, list):
             for like in likes:
                 if not isinstance(like, Mapping):
                     continue
                 emoji_id = str(like.get("emoji_id", "")).strip()
                 count = like.get("count", 1)
-                emoji_text = QQ_FACE_DESCRIPTIONS.get(emoji_id, f"未知表情{emoji_id}") if emoji_id else "未知表情"
+                name = emoji_display_name(emoji_id) if emoji_id else ""
+                emoji_text = name or (f"未知表情{emoji_id}" if emoji_id else "未知表情")
+                if not first_description and with_description:
+                    first_description = str((describe_emoji(emoji_id) or {}).get("description") or "")
                 if count and count != 1:
                     emoji_texts.append(f"[{emoji_text}]x{count}")
                 else:
                     emoji_texts.append(f"[{emoji_text}]")
+        if emoji_texts and first_description:
+            emoji_texts[0] = f"{emoji_texts[0]}（{first_description}）"
         emoji_summary = "、".join(emoji_texts) if emoji_texts else "未知表情"
         message_id = str(payload.get("message_id") or "").strip()
         return f"[事件-群消息表情回应] {user_name} 对消息(ID:{message_id or '未知'})表达了 {emoji_summary}"

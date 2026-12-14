@@ -7,10 +7,16 @@ from typing import Any, Dict, List
 
 import pytest
 
-from snowluma_reverse.data.face_semantics import FACE_SEMANTICS, build_keyword_index
+from snowluma_reverse.data.face_semantics import (
+    ALL_SEMANTICS,
+    FACE_SEMANTICS,
+    REACTION_EXTRA_SEMANTICS,
+    build_keyword_index,
+)
 from snowluma_reverse.data.faces import QQ_FACE_DESCRIPTIONS
 from snowluma_reverse.emoji_semantics import (
     describe_emoji,
+    emoji_display_name,
     format_hints,
     is_known_emoji,
     search_emojis,
@@ -25,20 +31,36 @@ def test_face_semantics_ids_all_exist_in_authoritative_table():
 
 def test_face_semantics_has_descriptions():
     """每条语义都应有非空描述和至少一个标签。"""
-    for eid, meta in FACE_SEMANTICS.items():
+    for eid, meta in ALL_SEMANTICS.items():
         assert isinstance(meta, dict), eid
         assert str(meta.get("description") or "").strip(), f"{eid} 缺描述"
         assert meta.get("tags"), f"{eid} 缺标签"
+
+
+def test_reaction_extra_ids_are_deliberate():
+    """回应专用表情表只收刻意加入的 ID，且都能取到展示名。
+
+    12951「祝」不在权威表情表里，名字由语义表自带；424/478/479 名字来自权威表。
+    379 有语义冲突（点赞 vs 企鹅流泪），刻意不收录。
+    """
+    assert set(REACTION_EXTRA_SEMANTICS) == {"12951", "424", "478", "479"}
+    assert "379" not in REACTION_EXTRA_SEMANTICS
+    for eid in REACTION_EXTRA_SEMANTICS:
+        assert is_known_emoji(eid), f"{eid} 应可贴出"
+        info = describe_emoji(eid)
+        assert info is not None and info["name"], f"{eid} 缺展示名"
+    assert ALL_SEMANTICS["12951"]["name"] == "祝"
 
 
 def test_keyword_index_built_from_tags():
     index = build_keyword_index()
     assert index, "索引为空"
     assert "76" in index.get("赞同", []), "「赞同」应命中 76 赞"
+    assert "12951" in index.get("祝", []), "「祝」应命中 12951"
     for tag, ids in index.items():
         assert ids, f"标签 {tag} 没有表情"
         for eid in ids:
-            assert eid in FACE_SEMANTICS
+            assert eid in ALL_SEMANTICS
 
 
 @pytest.mark.parametrize(
@@ -202,6 +224,78 @@ def test_react_emoji_unknown_numeric_id_is_rejected():
     assert result["success"] is False
     assert "不在已知表情表中" in result["error"]
     assert harness.query_service.calls == [], "未知 ID 不应下发到协议端"
+
+
+def test_search_finds_reaction_only_emoji():
+    """「祝」(12951) 只存在于回应专用表，也必须能被中文搜到。"""
+    results = search_emojis("祝", limit=5)
+    assert results, "「祝」无结果"
+    assert results[0]["id"] == "12951"
+    assert results[0]["name"] == "祝"
+
+
+@pytest.mark.parametrize("emoji_id", ["128512", "9989", "12953", "127881", "10060"])
+def test_codepoint_symbol_emoji_are_known(emoji_id: str):
+    """😀/✅/㊙/🎉/❌ 这类「字符表情」的 ID 就是码位，不该被白名单挡掉。"""
+    assert is_known_emoji(emoji_id)
+
+
+@pytest.mark.parametrize("emoji_id", ["17", "36190", "1114112", "55296", ""])
+def test_non_symbol_ids_stay_rejected(emoji_id: str):
+    """表里没有的小 ID、CJK 字母、越界码位、代理区、空值都要继续拒。"""
+    assert not is_known_emoji(emoji_id)
+
+
+def test_codepoint_symbol_name_and_description():
+    assert emoji_display_name("128512") == "😀"
+    info = describe_emoji("128512")
+    assert info is not None
+    assert info["name"] == "😀"
+    assert "U+1F600" in info["description"]
+
+
+def test_search_by_raw_emoji_char():
+    results = search_emojis("😀")
+    assert results and results[0]["id"] == "128512"
+
+
+def test_react_emoji_attaches_raw_emoji_char():
+    """模型直接传 emoji 字符也要能贴，省掉「先检索再贴」的往返。"""
+    harness, bound_react, _ = _build_tool()
+    result = asyncio.run(bound_react(message_id="123456", emoji_id="😀"))
+
+    assert result["success"] is True, result
+    assert result["emoji_id"] == 128512
+    assert harness.query_service.calls == [
+        {"message_id": "123456", "emoji_id": 128512, "set_like": True}
+    ]
+
+
+def test_react_emoji_accepts_variation_selector_form():
+    """㊗️（U+3297 U+FE0F）带变体选择符，也要认。"""
+    harness, bound_react, _ = _build_tool()
+    result = asyncio.run(bound_react(message_id="123456", emoji_id="㊗️"))
+
+    assert result["success"] is True, result
+    assert result["emoji_id"] == 12951
+
+
+def test_react_emoji_attaches_reaction_only_emoji():
+    """12951 不在权威表情表里，但确实是合法的表情回应 ID。
+
+    曾经 ``is_known_emoji`` 只查权威表情表，导致「给这条消息贴个祝」被工具直接拒掉，
+    模型只好退而求其次发别的表情/图片。
+    """
+    harness, bound_react, _ = _build_tool()
+    result = asyncio.run(bound_react(message_id="123456", emoji_id="12951"))
+
+    assert result["success"] is True, result
+    assert result["emoji_id"] == 12951
+    assert result["emoji_name"] == "祝"
+    assert result["emoji_description"], "应带描述"
+    assert harness.query_service.calls == [
+        {"message_id": "123456", "emoji_id": 12951, "set_like": True}
+    ]
 
 
 def test_react_emoji_unknown_keyword_gives_suggestions():
